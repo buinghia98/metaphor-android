@@ -121,8 +121,10 @@ recorded work and the command thread stood in `Scheduler::Finish` for it. In fra
 - `2`: the same, but the game's thread waits first, as before, and the command thread works on meanwhile. When the page is
   written again in that time, there is a second wait.
 
-Only for arenas with memory of their own that is host-visible and coherent, only for writes whose tick is known. The wait is for
-one submission more than noted, and the submissions concerned end with a barrier towards the host. Not cached for the
+Only for arenas with memory of their own that is host-visible and coherent, only for writes whose tick is known. A write is noted
+when its buffer is bound and again when its draw or dispatch is recorded, as submissions may go out in between
+(`OpenWrites`); by 4 KiB pages, so that a neighbour written every frame does not lengthen the wait. The submissions
+concerned end with a barrier towards the host. A write that is not submitted yet still costs what `Finish` did. Not cached for the
 processor: the 512 KiB around the page come along only while they are 64 KiB of data or less. Not run on a device yet.
 `Growth readbacks:` tells once a minute how many went which way and how long they took, with the switch off too.
 Test: `tests/mt/run_all.sh arena_read` (which submission is waited for; not the memory itself).

@@ -11,10 +11,11 @@
 // (tests/test_arena_read.cpp; docs/mt/memory.md)
 #pragma once
 
-#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <mutex>
+#include <vector>
 
 namespace BbArenaRead {
 
@@ -33,46 +34,83 @@ inline bool WriterWaits() {
 /// The memory may be slow to read (not cached): the window around the page comes along only up to so many bytes.
 inline constexpr std::uint64_t WindowBytes = 64 * 1024;
 
-/// The submission to wait for. `written`: the tick noted when the write was bound; `current`: the tick being recorded.
-/// One more than noted, as a submission between the binding and the command would have moved the command into the next
-/// one; never past the current one, which a wait submits, but nothing would ever signal the one after it.
-inline std::uint64_t TickToWait(std::uint64_t written, std::uint64_t current) {
-    return std::min(written + 1, current);
-}
-
-/// Submissions that still get a barrier towards the processor at their end: the one that is recorded and the next.
-inline std::atomic<int> host_barriers{0};
-inline std::atomic<const void*> arena_scheduler{nullptr}; ///< the arenas' (there are others: the presenter's)
 /// The first tick whose writes got their barrier; 0: none. Older ones, from before a live change, take the old way.
 inline std::atomic<std::uint64_t> covered_from{0};
-inline void NoteGpuWrite(std::uint64_t tick) {
+inline std::atomic<const void*> arena_scheduler{nullptr}; ///< the arenas' (there are others: the presenter's)
+/// Something was written since the last submission of it that got a barrier.
+inline std::atomic<bool> written{false};
+
+/// A write is noted with a tick. Whether it is to be noted by its exact pages too.
+inline bool NoteGpuWrite(std::uint64_t tick) {
     if (!On()) {
         if (covered_from.load(std::memory_order_relaxed) != 0) {
             covered_from.store(0, std::memory_order_relaxed);
         }
-        return;
+        return false;
     }
     if (covered_from.load(std::memory_order_relaxed) == 0) {
         covered_from.store(tick + 1, std::memory_order_relaxed); // this submission had writes before the change
     }
-    host_barriers.store(2, std::memory_order_relaxed);
+    written.store(true, std::memory_order_release);
+    return true;
 }
-inline bool Covered(std::uint64_t written) {
+/// Whether a write noted with this tick has its barrier (0: not known, no).
+inline bool Covered(std::uint64_t tick) {
     const auto from = covered_from.load(std::memory_order_relaxed);
-    return On() && from != 0 && written >= from;
+    return On() && from != 0 && tick >= from;
 }
-/// At the end of a submission of `scheduler`: whether it gets one.
+
+/// The bindings the GPU writes whose command is not known to be recorded yet. A tick is noted when a buffer is bound, but
+/// any number of submissions may go out before the draw or dispatch itself is recorded (a full stream buffer, a texture
+/// brought home). So each is noted once more, with the tick of then, when the packet is done; until then every submission
+/// may be the one with the command in it, and gets the barrier.
+class OpenWrites {
+public:
+    void Add(std::uint64_t address, std::uint64_t size, std::uint64_t tick) {
+        const std::scoped_lock lk{mutex};
+        list.push_back({address, size, tick});
+        any.store(true, std::memory_order_release);
+    }
+    /// `note(address, size, tick)` for those noted with an older tick than `current`. `done`: the packet is recorded, they
+    /// are forgotten; else (a readback, perhaps in the middle of a packet) they stay.
+    template <typename F>
+    void Settle(std::uint64_t current, bool done, F&& note) {
+        if (!any.load(std::memory_order_acquire)) {
+            return;
+        }
+        const std::scoped_lock lk{mutex};
+        for (auto& w : list) {
+            if (w.tick != current) {
+                w.tick = current;
+                note(w.address, w.size, current);
+            }
+        }
+        if (done) {
+            list.clear();
+            any.store(false, std::memory_order_release);
+        }
+    }
+    [[nodiscard]] bool Any() const {
+        return any.load(std::memory_order_acquire);
+    }
+
+private:
+    struct Write {
+        std::uint64_t address, size, tick;
+    };
+    std::mutex mutex;
+    std::vector<Write> list;
+    std::atomic<bool> any{false};
+};
+inline OpenWrites open;
+
+/// At the end of a submission of `scheduler`: whether it gets a barrier towards the processor.
 inline bool TakeHostBarrier(const void* scheduler) {
     if (scheduler != arena_scheduler.load(std::memory_order_relaxed)) {
         return false;
     }
-    int left = host_barriers.load(std::memory_order_relaxed);
-    while (left > 0) {
-        if (host_barriers.compare_exchange_weak(left, left - 1, std::memory_order_relaxed)) {
-            return true;
-        }
-    }
-    return false;
+    const bool noted = written.exchange(false, std::memory_order_acq_rel);
+    return open.Any() || noted;
 }
 
 /// Told once a minute ("Growth readbacks"), whichever way is on.
@@ -88,6 +126,7 @@ struct Times {
         }
     }
 };
+inline std::atomic<std::uint64_t> direct_submits{0}; ///< of the direct ones: the write was not submitted yet
 inline Times direct;   ///< the command thread, reading an arena directly (its wait included)
 inline Times finished; ///< the command thread, by a copy at the end of all work
 inline Times writers;  ///< the game's threads, from the fault to the data being there (bytes: none)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// PORT-PAD3: gpu/shim/bbport_arena_read.h: which submission a readback waits for, and which submissions make their writes
-// visible to the processor. A model of the scheduler: a write is bound, perhaps the submission goes out before its command
-// is recorded, and the readback comes at any time after.
+// PORT-PAD3: gpu/shim/bbport_arena_read.h: the tick a readback waits for, and which submissions make their writes visible
+// to the processor. A model of the scheduler: a write is bound, any number of submissions go out before its command is
+// recorded, readbacks come in the middle and at any time after.
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
@@ -14,36 +14,59 @@ int main() {
     int arenas = 0, presenter = 0;
     arena_scheduler = &arenas;
     for (const int start : {0, 1, 2}) {
-        for (int between = 0; between < 2; ++between) {
+        for (int between = 0; between < 6; ++between) {
             for (int later = 0; later < 4; ++later) {
-                mode = 0;
-                NoteGpuWrite(4);
-                assert(!Covered(4));
-                host_barriers = 0;
-                mode = start;
-                std::uint64_t current = 5;
-                std::set<std::uint64_t> visible;
-                const auto submit = [&] {
-                    assert(!TakeHostBarrier(&presenter)); // another scheduler's submission takes none
-                    if (TakeHostBarrier(&arenas)) visible.insert(current);
-                    ++current;
-                };
-                NoteGpuWrite(current); // the submission during which the mode changed
-                submit();
-                const std::uint64_t noted = current;
-                NoteGpuWrite(noted);
-                if (between) submit();
-                const std::uint64_t written = current; // here the command is recorded
-                for (int i = 0; i < later; ++i) submit();
-                assert(!Covered(4) && !Covered(5) && Covered(noted) == (start != 0));
-                if (start == 0) {
-                    assert(visible.empty());
-                    continue;
+                for (const bool readback_inside : {false, true}) {
+                    mode = 0;
+                    assert(!NoteGpuWrite(4) && !Covered(4));
+                    written = false;
+                    mode = start;
+                    std::uint64_t current = 5, noted = 0;
+                    std::set<std::uint64_t> visible;
+                    const auto submit = [&] {
+                        assert(!TakeHostBarrier(&presenter)); // another scheduler's submission takes none
+                        if (TakeHostBarrier(&arenas)) visible.insert(current);
+                        ++current;
+                    };
+                    const auto note = [&](std::uint64_t address, std::uint64_t size, std::uint64_t tick) {
+                        assert(address == 0x1000 && size == 64 && tick >= noted);
+                        assert(NoteGpuWrite(tick));
+                        noted = tick;
+                    };
+                    assert(NoteGpuWrite(current) == (start != 0)); // the submission during which the mode changed
+                    submit();
+                    NoteGpuWrite(noted = current);
+                    if (On()) open.Add(0x1000, 64, current);
+                    for (int i = 0; i < between; ++i) {
+                        submit();
+                        if (readback_inside) open.Settle(current, false, note);
+                    }
+                    const std::uint64_t at = current; // here the command is recorded
+                    assert(open.Any() == On());
+                    // A readback before the packet ends (or on another way than its end) finds the write too.
+                    if (readback_inside) {
+                        open.Settle(current, false, note);
+                        assert(!On() || (noted == at && open.Any()));
+                    }
+                    open.Settle(current, true, note);
+                    assert(!open.Any());
+                    for (int i = 0; i < later; ++i) submit();
+                    assert(!Covered(4) && !Covered(5) && !Covered(0));
+                    if (start == 0) {
+                        assert(visible.empty() && !Covered(noted));
+                        continue;
+                    }
+                    assert(noted == at && Covered(noted)); // the very submission, never one that nobody would send
+                    while (current <= noted) submit();
+                    assert(visible.contains(at));
+                    const auto seen = visible.size();
+                    submit(); // whatever was wanted is taken: no barrier without a write
+                    submit();
+                    assert(visible.size() <= seen + 1);
+                    const auto after = visible.size();
+                    submit();
+                    assert(visible.size() == after);
                 }
-                const auto wait = TickToWait(noted, current);
-                assert(wait <= current && wait >= written); // can be reached; the write is done by then
-                while (current <= wait) submit();
-                assert(visible.contains(written));
             }
         }
     }
