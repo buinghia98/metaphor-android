@@ -50,6 +50,9 @@ int main() {
         float near[3] = {0.000520833f, 0.000925926f, 0.00052f}; // rounded as a capture prints them; and not it
         std::memcpy(w, near, sizeof(near));
         assert(BbSmaaSize::Patch(w, 3, {1280, 720}) == 2);
+        using BbSmaaSize::ReadsSmall; // where the edges are read from: smaa_small
+        assert(!ReadsSmall(0, true, false) && ReadsSmall(1, false, false) && ReadsSmall(1, false, true));
+        assert(ReadsSmall(2, true, false) && !ReadsSmall(2, false, false) && !ReadsSmall(2, true, true));
         assert(BbSmaaSize::Program(0x53e99bf6) && BbSmaaSize::Program(0x61ee62c6) && !BbSmaaSize::Program(0x3a77ceec));
     }
     // Anti-aliasing with the upscaler off is the player's row alone; with one on, the Effects setting's.

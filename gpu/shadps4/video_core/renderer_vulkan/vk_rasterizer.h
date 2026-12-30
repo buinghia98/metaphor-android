@@ -417,6 +417,7 @@ private:
     /// bbport: whether a stage is one of the game's SMAA programs at a drawn size below the full one, and the
     /// binding of its constants with that size written over (bbport_smaa_size.h).
     bool SmaaPatched(const Shader::Info& stage) const;
+    bool SmaaReadsSmall(const Shader::Info& stage) const; ///< PORT-PAD3
     bool SmaaConstants(const Shader::Info& stage, const PreparedStage* prepared, u32 buffer_index,
                        const RingBinding* ring, u64 alignment);
     void BindBuffers(const Shader::Info& stage, const PreparedStage* prepared,

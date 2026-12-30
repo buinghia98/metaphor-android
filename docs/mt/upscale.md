@@ -242,10 +242,15 @@ The game's own SMAA 1x (edges 45f5aeb7, weights 53e99bf6, blend acd4a402) at wha
 from the six programs: no size of their own, no texel fetch, no FragCoord; the size comes from their constant buffers.
 When the frame is drawn below 1080p those draws get a copy of the constants with 1/1920, 1/1080, 1920 and 1080
 replaced by the drawn size's (`bbport_smaa_size.h`; the log says how many, "SMAA at the drawn size: ... written over":
-0 would mean the game keeps them in another form). Search steps: 16 (its own), no diagonal search seen. Not compared
+0 would mean the game keeps them in another form). Search steps: 16 (its own). Not compared
 with a reference SMAA picture; not seen on a device. A frame capture shows the game's screen constants as 1920, 1080,
 1/1920, 1/1080; the SMAA draws' own buffers are not in it. A buffer with nothing to write over is printed
-("SMAA constants: ...").
+("SMAA constants: ..."; four zeros in 53e99bf6's 16 bytes are SMAA 1x's sub-sample indices, which are zero).
+**The edges it read were not the drawn size's** (PORT-PAD3, seen with SGSR 1): the weights pass samples them with texel
+offsets, `needs_native` sent that binding to a copy stretched to 1920x1080 ("scene proxy resolve for a shader read
+R8G8B8A8Srgb"), and the searches went wrong: steps stayed, thin lines became dotted. `smaa_small` (live, `BB_SMAA_SMALL`):
+2 (default) the edges as drawn before SGSR 1 only, 1 wherever SMAA is drawn small, 0 as before. The programs do have the
+diagonal search (8 steps); the edge test is luma after a power of 1/2.2, threshold 0.1.
 
 ## TAA without an upscaler (the same row's third choice; `aa=taa` in graphics.state, `BB_AA=taa`)
 Temporal anti-aliasing at the drawn size, no upscaling: the scene is drawn with the jitter at 1920x1080 (at an output
