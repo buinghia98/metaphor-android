@@ -173,6 +173,16 @@ public:
     void NewPacket() noexcept {
         ++packet_epoch;
     }
+    /// PORT-PAD3 (bbport_arena_read.h): the writes bound since the last call, noted with the tick of now. `recorded`: their
+    /// commands are.
+    void SettleWrites(bool recorded);
+    /// For the length of a packet: its writes are settled however it ends.
+    struct PacketWrites {
+        BufferCache& cache;
+        ~PacketWrites() {
+            cache.SettleWrites(true);
+        }
+    };
     /// bbport: GPU writes of the bindings resolved now stay in the game's memory (no VRAM copy).
     bool force_writes_in_place = false;
 

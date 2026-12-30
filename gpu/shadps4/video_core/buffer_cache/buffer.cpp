@@ -154,7 +154,9 @@ void UniqueBuffer::Destroy() {
     }
     if (memory) {
         // bbport MemoryType::Backed: the buffer's own memory goes with it.
-        device.freeMemory(memory);
+        device.freeMemory(memory); // PORT-PAD3: and its mapping
+        host_view = nullptr;
+        host_coherent = false;
         BbStats::device_free_bytes.fetch_add(memory_size, std::memory_order_relaxed);
     }
     buffer = VK_NULL_HANDLE;
@@ -227,6 +229,9 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
             if (allocated != vk::Result::eSuccess) {
                 memory = VK_NULL_HANDLE;
             }
+            constexpr VkMemoryPropertyFlags Host = // PORT-PAD3
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            host_coherent = memory && (props->memoryTypes[candidates[i]].propertyFlags & Host) == Host;
         }
         if (!memory && VramPressure::FallbackEnabled()) {
             // bbport: what was evicted goes first, then every type once more.
@@ -395,6 +400,20 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
         }
         is_coherent = property_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     }
+}
+
+const u8* Buffer::HostView() const { // PORT-PAD3
+    if (!buffer.host_view && buffer.memory && buffer.host_coherent) {
+        void* view = nullptr;
+        const auto mapped = buffer.device.mapMemory(buffer.memory, 0, VK_WHOLE_SIZE, {}, &view);
+        if (mapped != vk::Result::eSuccess) {
+            LOG_WARNING(Render, "Arena {:#x} cannot be mapped: {}", cpu_addr, vk::to_string(mapped));
+            buffer.host_coherent = false; // not asked again
+            return nullptr;
+        }
+        buffer.host_view = static_cast<u8*>(view);
+    }
+    return buffer.host_view;
 }
 
 void Buffer::Flush(u64 offset, u64 size) {

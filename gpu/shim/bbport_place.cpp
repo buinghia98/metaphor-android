@@ -84,21 +84,32 @@ std::vector<int> Threads() {
     return out;
 }
 
+void Loop();
+/// bb:Place, once (State::lock held).
+void StartLoop() {
+    static bool started = false;
+    if (!started) {
+        started = true;
+        std::thread(Loop).detach();
+    }
+}
+
 /// The mode or the allowed cores changed (State::lock held).
 void Changed() {
     State& s = S();
     Placement& p = s.placement;
     p.Choose();
-    if (!s.drawing || !p.groups.Three()) return;
+    if (!s.drawing || !(p.groups.Three() || p.groups.Two())) return;
     p.All();
+    if (p.mode != Mode::Off) StartLoop(); // PORT-PAD3: on a chip with two kinds of cores not before it is asked for
     holding.store(p.mode != Mode::Off, std::memory_order_release);
     if (p.mode == Mode::Off) {
         std::printf("Placement: off, every thread on cores %s\n", Text(p.allowed).c_str());
     } else {
         const auto cores = [&](Role r) { return Text(p.wanted[r].load(std::memory_order_relaxed)); };
-        std::printf("Placement: drawing on cores %s; game, commands and recording %s; job workers %s; draw preparation %s; "
+        std::printf("Placement: drawing on cores %s; the game's thread %s; commands and recording %s; job workers %s; draw preparation %s; "
                     "sound, files, showing %s; the others %s (%zu threads)\n",
-                    cores(Draw).c_str(), cores(Game).c_str(), cores(Job).c_str(), cores(Prepare).c_str(),
+                    cores(Draw).c_str(), cores(Main).c_str(), cores(Game).c_str(), cores(Job).c_str(), cores(Prepare).c_str(),
                     cores(Light).c_str(), cores(Other).c_str(), p.placed.size());
     }
     s.wake.notify_all();
@@ -170,11 +181,15 @@ void Init() {
         };
         p.own_draw = set("BB_DRAWREC_CPUS");
         p.own_comm = set("BB_GPUCOMM_CPUS");
-        if (!p.groups.Three()) {
+        if (p.groups.Two() && s.started != Mode::TwoTier) { // PORT-PAD3
+            std::printf("Placement: off, this chip has middle and fast cores only (cpu_place=two_tier is for it)\n");
+            s.started = Mode::Off;
+        } else if (!Fits(s.started, p.groups) && s.started != Mode::Off) {
             bool known = !clocks.empty();
             for (const auto c : clocks) known = known && c != 0;
             std::printf("Placement: off, %s\n",
-                        known ? "this chip has no small, middle and fast cores" : "the cores' top clocks cannot be read");
+                        known && s.started == Mode::TwoTier ? "cpu_place=two_tier is for chips without small cores"
+                        : known ? "this chip has no small, middle and fast cores" : "the cores' top clocks cannot be read");
             s.started = Mode::Off;
         }
         p.mode = s.started;
@@ -197,9 +212,9 @@ void NoteThreadName(const char* name) {
     my_role = p.RoleOfThread(tid, name);
     if (draw && !s.drawing) {
         s.drawing = true;
-        if (p.groups.Three()) {
+        if (p.groups.Three() || p.groups.Two()) {
             if (p.mode != Mode::Off) Changed();
-            std::thread(Loop).detach();
+            if (p.groups.Three()) StartLoop();
         }
     } else if (s.drawing && p.mode != Mode::Off) {
         p.One(tid, name);
@@ -222,8 +237,12 @@ bool SetMode(const std::string& name) {
     Init();
     State& s = S();
     std::scoped_lock lk{s.lock};
-    if (!s.placement.groups.Three()) return name.empty() || mode == int(Mode::Off);
-    s.placement.mode = name.empty() ? s.started : Mode(mode);
+    if (mode > 0 && !Fits(Mode(mode), s.placement.groups)) return false;
+    if (!s.placement.groups.Three() && !s.placement.groups.Two()) return true;
+    const Mode next = name.empty() ? s.started : Mode(mode);
+    // PORT-PAD3: nothing was placed on such a chip and nothing is to be: its threads are left alone.
+    if (s.placement.groups.Two() && next == Mode::Off && s.placement.mode == Mode::Off) return true;
+    s.placement.mode = next;
     Changed();
     return true;
 }

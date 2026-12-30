@@ -130,6 +130,8 @@ struct UniqueBuffer {
           allocation{std::exchange(other.allocation, VK_NULL_HANDLE)},
           memory{std::exchange(other.memory, VK_NULL_HANDLE)},
           memory_size{std::exchange(other.memory_size, 0)},
+          host_coherent{std::exchange(other.host_coherent, false)},
+          host_view{std::exchange(other.host_view, nullptr)},
           stats_kind{other.stats_kind}, stats_bytes{std::exchange(other.stats_bytes, 0)} {}
 
     UniqueBuffer& operator=(UniqueBuffer&& other) noexcept {
@@ -142,6 +144,8 @@ struct UniqueBuffer {
             allocation = std::exchange(other.allocation, VK_NULL_HANDLE);
             memory = std::exchange(other.memory, VK_NULL_HANDLE);
             memory_size = std::exchange(other.memory_size, 0);
+            host_coherent = std::exchange(other.host_coherent, false);
+            host_view = std::exchange(other.host_view, nullptr);
             stats_kind = other.stats_kind;
             stats_bytes = std::exchange(other.stats_bytes, 0);
         }
@@ -164,6 +168,10 @@ struct UniqueBuffer {
     /// MemoryType::Backed: the buffer's own device memory (freed with it), and its size.
     vk::DeviceMemory memory{};
     u64 memory_size{};
+    /// PORT-PAD3 (bbport_arena_read.h): that memory can be mapped and needs no flushes; its mapping, made at the first
+    /// use (HostView) and gone with the memory.
+    bool host_coherent = false;
+    u8* host_view = nullptr;
 };
 
 struct Buffer {
@@ -205,6 +213,9 @@ struct Buffer {
         return buffer.memory;
     }
 
+    /// PORT-PAD3: MemoryType::Backed: the whole buffer as the processor sees it; null when it cannot. GPU command side only.
+    const u8* HostView() const;
+
     vk::DeviceAddress BufferDeviceAddress() const noexcept {
         ASSERT_MSG(buffer.bda_addr != 0, "Can't get BDA from a non BDA buffer");
         return buffer.bda_addr;
@@ -221,7 +232,7 @@ struct Buffer {
     std::span<u8> mapped_data{};
     bool is_coherent{};
     MemoryType mem_type{MemoryType::DeviceLocal};
-    UniqueBuffer buffer;
+    mutable UniqueBuffer buffer; // PORT-PAD3: mutable for HostView's mapping
 };
 
 struct StreamBuffer : public Buffer {

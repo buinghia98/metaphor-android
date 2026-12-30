@@ -1852,6 +1852,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                             bool is_indexed, u32 index_offset) {
     BB_SECTION(DrawRecord);
     buffer_cache.NewPacket();
+    const VideoCore::BufferCache::PacketWrites packet_writes{buffer_cache}; // PORT-PAD3
     if (SkippedShader(pipeline->GetStages()[u32(Shader::SwStage::Fragment)])) [[unlikely]] {
         return;
     }
@@ -3228,6 +3229,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
                                     const IndirectDraw& indirect) {
     scheduler.FlushSort(); // bbport: before this draw's dynamic state is looked at
     buffer_cache.NewPacket();
+    const VideoCore::BufferCache::PacketWrites packet_writes{buffer_cache}; // PORT-PAD3
     if (DrawPipe::OnStageB()) {
         FrameCapture::Poll();
         scheduler.PopPendingOperations();
@@ -3382,6 +3384,7 @@ void Rasterizer::DispatchDirect() {
 void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     BB_SECTION(DispatchRecord);
     buffer_cache.NewPacket();
+    const VideoCore::BufferCache::PacketWrites packet_writes{buffer_cache}; // PORT-PAD3
     FrameCapture::Poll();
     gbuffer_draw = false;
 
@@ -3549,6 +3552,7 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
 void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr address,
                                         u32 size) {
     buffer_cache.NewPacket();
+    const VideoCore::BufferCache::PacketWrites packet_writes{buffer_cache}; // PORT-PAD3
     scheduler.PopPendingOperations();
     const u32 offset = 0;
 

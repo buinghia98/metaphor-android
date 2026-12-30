@@ -19,6 +19,9 @@ cannot be read, or a chip without all three: nothing is placed. Always within th
 files and showing the picture only on the small cores; `no_fast` DrawRec on the middle cores, nothing on the fast one;
 `fast_only` DrawRec on the fast one alone.
 
+`two_tier` (PORT-PAD3; not measured): for a chip without small cores (Snapdragon 8 Elite: six and two), where the others do nothing:
+bb:DrawRec and the game's thread on any core, everything else off the two fast ones. Must be asked for.
+
 **Measured by hand on the Thor** (town, no upscaler, 9 s each, all / placed / all / placed): 42.1 / 44.2 / 42.7 / 43.9 fps; processor
 time of all threads 363 / 328 / 345 / 320 % of a core. Heat and power are not shown by it: the device cooled meanwhile.
 bb:DrawRec was back on all cores after two minutes, 60 others were not. So the threads with a loop of ours look at their own

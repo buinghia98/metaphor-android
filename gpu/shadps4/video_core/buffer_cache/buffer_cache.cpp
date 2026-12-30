@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <magic_enum/magic_enum.hpp>
 #include "bbport_title.h"
+#include "bbport_arena_read.h"
 #include "bbport_copy.h"
 #include "bbport_toggles.h"
 #include "bbport_sections.h"
@@ -99,12 +100,42 @@ struct GpuWriteTicks {
     };
     Table fine{FineShift};   ///< 64 KiB pages
     Table coarse{CoarseShift}; ///< 1 MiB pages (writes over FineLimit)
+    /// PORT-PAD3 (bbport_arena_read.h): 4 KiB pages, whatever the size, only while arenas are read directly: a buffer
+    /// written every frame in the same 64 KiB would make a page that is long done wait for the newest frame.
+    Table exact{12};
     std::mutex mutex;          ///< leaf creation
     void Note(u64 address, u64 size, u64 tick) {
+        const bool by_page = BbArenaRead::NoteGpuWrite(tick); // PORT-PAD3
         if (size == 0 || (address + size - 1) >> AddressBits) {
             return;
         }
-        auto& table = size <= FineLimit ? fine : coarse;
+        NoteIn(size <= FineLimit ? fine : coarse, address, size, tick);
+        if (by_page) {
+            NoteIn(exact, address, size, tick); // PORT-PAD3
+        }
+    }
+    /// PORT-PAD3: the newest write in the range by 4 KiB pages; 0 when one of them has none that is covered.
+    u64 NewestExact(u64 address, u64 size) const {
+        if (size == 0 || (address + size - 1) >> AddressBits) {
+            return 0;
+        }
+        u64 newest = 0;
+        for (u64 page = address >> exact.shift; page <= (address + size - 1) >> exact.shift; ++page) {
+            const std::atomic<u64>* leaf = exact.Leaf(page);
+            const u64 tick = leaf ? leaf[page & LeafMask].load(std::memory_order_acquire) : 0;
+            if (!BbArenaRead::Covered(tick)) {
+                return 0;
+            }
+            newest = std::max(newest, tick);
+        }
+        return newest;
+    }
+    /// PORT-PAD3: the exact one where it is known.
+    u64 NewestKnown(u64 address, u64 size) const {
+        const u64 tick = BbArenaRead::On() ? NewestExact(address, size) : 0;
+        return tick != 0 ? tick : Newest(address, size);
+    }
+    void NoteIn(Table& table, u64 address, u64 size, u64 tick) {
         for (u64 page = address >> table.shift; page <= (address + size - 1) >> table.shift;
              ++page) {
             std::atomic<u64>* leaf = table.Leaf(page);
@@ -607,6 +638,9 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
       gds_buffer{instance, 0, GDS_BUFFER_SIZE, MemoryType::Stream, "GDS Buffer"},
       memory_semaphore{instance} {
     integrated_gpu = instance.IsIntegrated();
+    BbArenaRead::arena_scheduler = &scheduler; // PORT-PAD3
+    std::printf("Arena read: %d (BB_ARENA_READ, arena_read in graphics.state), %s\n", BbArenaRead::mode.load(),
+                instance.GetReadbackQueue() ? "not used: there is a readback queue" : "no readback queue");
     non_sparse_arenas = WantNonSparseArenas(instance);
     Detail::non_sparse_arenas.store(non_sparse_arenas, std::memory_order_relaxed);
     if (BbGuestMemory::UmaRequested()) {
@@ -1048,7 +1082,7 @@ void BufferCache::WaitForPageWrites(VAddr device_addr, u64 size) {
     const VAddr end = Common::AlignUp(device_addr + size, TRACKER_BYTES_PER_PAGE);
     u64 tick = 0;
     gpu_modified_ranges.ForEachInRange(begin, end - begin, [&](VAddr from, VAddr to) {
-        tick = std::max(tick, WriteTicks().Newest(from, to - from));
+        tick = std::max(tick, WriteTicks().NewestKnown(from, to - from)); // PORT-PAD3
     });
     if (tick == 0 || scheduler.IsFree(tick)) {
         return;
@@ -1076,7 +1110,17 @@ void BufferCache::WaitForPageWrites(VAddr device_addr, u64 size) {
 
 void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool assume_locks) {
     BbStats::readbacks.fetch_add(1, std::memory_order_relaxed);
-    if (is_write && !assume_locks && !TwinsEnabled() && !title_is_bloodborne()) {
+    // PORT-PAD3: how long the game's thread stands here, and who waits (bbport_arena_read.h).
+    struct WriterTime {
+        bool on;
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        ~WriterTime() {
+            if (on) {
+                BbArenaRead::writers.Note(0, u64((std::chrono::steady_clock::now() - start) / std::chrono::nanoseconds{1}));
+            }
+        }
+    } writer_time{is_write && !assume_locks};
+    if (is_write && !assume_locks && !TwinsEnabled() && !title_is_bloodborne() && BbArenaRead::WriterWaits()) {
         WaitForPageWrites(device_addr, size);
     }
     std::array<char, 16> requester{};
@@ -1084,6 +1128,7 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
         pthread_getname_np(pthread_self(), requester.data(), requester.size());
     }
     const auto flush_request = [this, device_addr, size, is_write, requester] {
+        SettleWrites(false); // PORT-PAD3
         readback_requester = requester.data();
         readback_is_write = is_write;
         const u32 first_block = device_addr >> block_shift;
@@ -1139,12 +1184,15 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
         // and protected), instead of waiting for GPU writes that have nothing to do with it.
         VAddr download_start = window_start, download_end = window_end;
         if (is_write && PageAloneWhenPending()) {
-            u64 window_tick = 0;
+            u64 window_tick = 0, window_bytes = 0;
             gpu_modified_ranges.ForEachInRange(
                 window_start, window_end - window_start, [&](VAddr start, VAddr end) {
-                    window_tick = std::max(window_tick, WriteTicks().Newest(start, end - start));
+                    window_tick = std::max(window_tick, WriteTicks().NewestKnown(start, end - start)); // PORT-PAD3
+                    window_bytes += end - start;
                 });
-            if (window_tick != 0 && !scheduler.IsFree(window_tick)) {
+            // PORT-PAD3: read directly, the pages around come along only when they are few bytes.
+            if ((window_tick != 0 && !scheduler.IsFree(window_tick)) ||
+                (BbArenaRead::On() && window_bytes > BbArenaRead::WindowBytes)) {
                 download_start = Common::AlignDown(device_addr, TRACKER_BYTES_PER_PAGE);
                 download_end = Common::AlignUp(device_addr + size, TRACKER_BYTES_PER_PAGE);
             }
@@ -1303,6 +1351,41 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
             }
         }
     }
+    // PORT-PAD3 (bbport_arena_read.h): no readback queue: out of the arena as the processor sees it, once the
+    // submission that wrote the bytes is done. All GPU writes into an arena note their tick (WriteTicks), arena
+    // merges too; the submission ended with a barrier towards the host.
+    SettleWrites(false);
+    u64 exact_tick = 0;
+    for (const auto& copy : copies) {
+        const u64 tick = WriteTicks().NewestExact(arena_base + copy.srcOffset, copy.size);
+        if (tick == 0) {
+            exact_tick = 0; // not known for all of it
+            break;
+        }
+        exact_tick = std::max(exact_tick, tick);
+    }
+    const u8* const view = !fast && exact_tick != 0 && WriteTracking() && !GuestInPlace()
+                               ? arena->HostView()
+                               : nullptr;
+    if (view) {
+        if (!scheduler.IsFree(exact_tick)) {
+            // Still in the submission that is recorded now: this sends it out, and is as long as Finish.
+            BbArenaRead::direct_submits.fetch_add(exact_tick >= scheduler.CurrentTick(), std::memory_order_relaxed);
+            scheduler.Wait(exact_tick);
+        }
+        // Copies queued earlier may still have to read what the game's memory held until now.
+        for (const auto& copy : copies) {
+            scheduler.WaitHostCopiesFor(arena_base + copy.srcOffset, copy.size);
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        std::vector<u8> data(total_size_bytes);
+        for (const auto& copy : copies) {
+            std::memcpy(data.data() + copy.dstOffset, view + copy.srcOffset, copy.size);
+        }
+        write_back(data.data(), 0);
+        fast = true;
+        BbArenaRead::direct.Note(total_size_bytes, u64((std::chrono::steady_clock::now() - wait_start) / std::chrono::nanoseconds{1}));
+    }
     if (!fast) {
         const auto download =
             staging_pool.Request(total_size_bytes, VideoCore::MemoryType::HostCached);
@@ -1313,6 +1396,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
         scheduler.Finish();
         download.buffer->Invalidate(download.offset, download.size);
         write_back(download.mapped, download.offset);
+        BbArenaRead::finished.Note(total_size_bytes, u64((std::chrono::steady_clock::now() - wait_start) / std::chrono::nanoseconds{1})); // PORT-PAD3
     }
     if (auto* log = Readbacks()) {
         const auto now = std::chrono::steady_clock::now();
@@ -1629,7 +1713,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
                                    u32(BbStats::frame_number.load(std::memory_order_relaxed)));
         }
         gpu_modified_ranges.Add(device_addr, size);
-        WriteTicks().Note(device_addr, size, scheduler.CurrentTick());
+        NoteWriteTick(device_addr, size); // PORT-PAD3: and once more when the command is recorded
         if (Readbacks()) {
             written_bindings[written_head.fetch_add(1) % written_bindings.size()] =
                 WrittenBinding{device_addr, size, scheduler.CurrentTick()};
@@ -2148,6 +2232,15 @@ void BufferCache::PrintArenas() const {
                             live ? "" : ", merged away");
     }
     std::printf("Growth arenas:%s\n", text.c_str());
+    // PORT-PAD3: which way GPU-written bytes came back, since the start.
+    const auto times = [](const BbArenaRead::Times& t) {
+        return fmt::format("{} ({} KiB, {:.1f} ms in all, longest {:.1f}, {} over 10 ms)", t.count.load(),
+                           t.bytes.load() >> 10, t.ns.load() / 1e6, t.longest.load() / 1e6, t.over10.load());
+    };
+    std::printf("Growth readbacks: arena_read=%d; command thread: read directly %s, %llu of them after sending out what was recorded, by a copy after all work %s; "
+                "the game's writes that stood in them %s\n",
+                BbArenaRead::mode.load(), times(BbArenaRead::direct).c_str(), (unsigned long long)BbArenaRead::direct_submits.load(),
+                times(BbArenaRead::finished).c_str(), times(BbArenaRead::writers).c_str());
 }
 
 void BufferCache::MigrateBackedArenas(const Buffer* merged, u64 base_block, u64 end_block) {
@@ -5475,6 +5568,9 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, u64 arena_offs
             static constexpr u32 ZmaskUncompressed = 0xf;
             note_uma_write();
             runtime.FillBuffer(arena, arena_offset, size, ZmaskUncompressed);
+            if (BbArenaRead::On()) {
+                NoteWriteTick(device_addr, size); // PORT-PAD3
+            }
             return true;
         } else {
             LOG_WARNING(Render_Vulkan, "Unhandled metadata type {}", magic_enum::enum_name(*type));
@@ -5524,6 +5620,10 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, u64 arena_offs
     }
     if (buffer_copies.empty()) {
         return false;
+    }
+    if (BbArenaRead::On()) {
+        NoteWriteTick(device_addr, arena->size_bytes - arena_offset < image.info.guest_size
+                                       ? arena->size_bytes - arena_offset : u64(image.info.guest_size)); // PORT-PAD3
     }
     // bbport BB_TILE_BACK_LOG=1 (diagnostics): each image written back into the game's memory
     // because a texel buffer reads it, with the age of its last GPU write in submissions.
@@ -5823,7 +5923,17 @@ void BufferCache::ReportArenaBinds() {
 
 namespace VideoCore {
 void BufferCache::NoteWriteTick(VAddr address, u64 size) {
-    WriteTicks().Note(address, size, scheduler.CurrentTick());
+    const u64 tick = scheduler.CurrentTick();
+    WriteTicks().Note(address, size, tick);
+    if (BbArenaRead::On()) {
+        BbArenaRead::open.Add(address, size, tick); // PORT-PAD3
+    }
+}
+
+void BufferCache::SettleWrites(bool recorded) { // PORT-PAD3
+    BbArenaRead::open.Settle(scheduler.CurrentTick(), recorded, [](u64 address, u64 size, u64 tick) {
+        WriteTicks().Note(address, size, tick);
+    });
 }
 } // namespace VideoCore
 

@@ -1276,6 +1276,7 @@ private:
     /// BB_ASYNC_SUBMIT: hands the submission to the recording threads (it goes out once its
     /// segments are recorded) instead of waiting for them here.
     void SubmitAsync(SubmitInfo& info);
+    void RecordHostBarrier(); // PORT-PAD3
 
     std::unique_ptr<RecordChunk> AcquireChunk();
 
