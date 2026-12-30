@@ -75,6 +75,14 @@ inline std::atomic<int> gsr2_exact{-1};
 inline std::atomic<int> gsr2_edges{-1};
 /// More history where nearly nothing moves. -1: BB_GSR2_STILL.
 inline std::atomic<int> gsr2_still{-1};
+/// PORT-PAD3 SGSR 1: where the game's SMAA is made. 1: on the small picture, before the upscale; 0: on the upscaled one;
+/// 2: left out. -1: BB_SGSR_SMAA, else 1.
+inline std::atomic<int> sgsr_smaa{-1};
+/// PORT-PAD3 FSR 3.1's velocityFactor (AMD's own constant is 1; 0 to 8). -1: BB_FSR_VELOCITY, else the built-in value.
+inline std::atomic<float> fsr_velocity{-1.0f};
+/// PORT-PAD3 diagnosis of FSR 3.1, bits: 1 without the HDR flag, 2 without auto exposure, 4 no moved guard,
+/// 8 motion always 0, 16 AMD's debug view.
+inline std::atomic<int> fsr_test{0};
 /// The upscaler's texture detail bias in a title's scene passes; 0: none, as before.
 inline std::atomic<int> scene_mip_bias{-1};
 /// The figures' own motion vectors used by the upscaler; only where they were made at the start

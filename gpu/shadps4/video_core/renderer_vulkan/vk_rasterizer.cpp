@@ -4883,7 +4883,8 @@ void TraceShaderBinding(const Shader::Info& stage, VAddr addr, u64 size, bool wr
 } // namespace
 
 bool Rasterizer::SmaaPatched(const Shader::Info& stage) const {
-    return title_upscaler && title_upscaler->DrawnSmall() && BbSmaaSize::Program(stage.pgm_hash);
+    return title_upscaler && title_upscaler->SmaaSize() != SceneResolution::Size{} && // PORT-PAD3
+           BbSmaaSize::Program(stage.pgm_hash);
 }
 
 bool Rasterizer::SmaaConstants(const Shader::Info& stage, const PreparedStage* prepared, u32 buffer_index,
@@ -4907,7 +4908,7 @@ bool Rasterizer::SmaaConstants(const Shader::Info& stage, const PreparedStage* p
     }
     std::array<u32, BbSmaaSize::MaxBytes / 4> words{};
     std::memcpy(words.data(), reinterpret_cast<const void*>(address), size);
-    const unsigned written = BbSmaaSize::Patch(words.data(), size / 4, BbOutput::Drawn());
+    const unsigned written = BbSmaaSize::Patch(words.data(), size / 4, title_upscaler->SmaaSize());
     static u32 told = 0;
     if (told < 6) {
         ++told;

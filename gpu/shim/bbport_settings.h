@@ -11,7 +11,8 @@
 namespace BbSettings {
 
 enum Upscaler : int { UpscalerOff = 0, UpscalerFsr3 = 1, UpscalerFsr4 = 2, UpscalerFsr411 = 3,
-                      UpscalerTaa = 4, UpscalerDlss = 5, UpscalerGsr2 = 6, UpscalerCount };
+                      UpscalerTaa = 4, UpscalerDlss = 5, UpscalerGsr2 = 6,
+                      UpscalerSgsr1 = 7, UpscalerCount }; // PORT-PAD3 SGSR 1: other titles than Bloodborne
 /// FSR 4 v07 or FSR 4.1.1: the same inputs, settings and placement in the frame.
 inline bool IsFsr4(int upscaler) {
     return upscaler == UpscalerFsr4 || upscaler == UpscalerFsr411;
@@ -126,7 +127,7 @@ const char* PresetName(int preset);
 const char* UpscalerName(int upscaler);
 /// -1: no such name. "taau" is the app's name for "taa".
 inline int UpscalerFromName(std::string_view name) {
-    constexpr std::string_view names[] = {"off", "fsr3", "fsr4", "fsr411", "taa", "dlss", "gsr2"};
+    constexpr std::string_view names[] = {"off", "fsr3", "fsr4", "fsr411", "taa", "dlss", "gsr2", "sgsr1"};
     static_assert(sizeof(names) / sizeof(names[0]) == UpscalerCount);
     if (name == "taau") return UpscalerTaa;
     for (int u = 0; u < UpscalerCount; ++u) {

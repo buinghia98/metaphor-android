@@ -283,7 +283,7 @@ void Menu() {
         title_is_bloodborne()
             ? BbSettings::MenuText("TAA (native anti-aliasing)", "TAA (нативное сглаживание)")
             : BbSettings::MenuText("TAAU (temporal upscaling)", "TAAU (временной апскейлинг)"),
-        "DLSS (NVIDIA RTX)", "Snapdragon GSR 2"};
+        "DLSS (NVIDIA RTX)", "Snapdragon GSR 2", "Snapdragon GSR 1"}; // PORT-PAD3
     static_assert(sizeof(upscalers) / sizeof(upscalers[0]) == BbSettings::UpscalerCount);
     static const char* later[] = {"XeSS"};
     int upscaler = s.upscaler;
@@ -674,6 +674,7 @@ void FpsCounter() {
                 : s.upscaler == BbSettings::UpscalerTaa    ? (title_is_bloodborne() ? "TAA" : "TAAU")
                 : s.upscaler == BbSettings::UpscalerDlss   ? "DLSS"
                 : s.upscaler == BbSettings::UpscalerGsr2   ? "GSR 2"
+                : s.upscaler == BbSettings::UpscalerSgsr1  ? "GSR 1" // PORT-PAD3
                 : Vulkan::Effects::taa_running.load(std::memory_order_relaxed) ? "TAA"
                                                            : "");
     ImGui::End();
