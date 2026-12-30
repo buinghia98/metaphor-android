@@ -432,7 +432,8 @@ kept against all 32 frames' samples put together, mean change of a point from fr
 | **2 (proposed)** | 83 | 72 | 74 | 30.3 | 0.20 |
 | 8 | 84 | 73 | 74 | 30.2 | 0.20 |
 
-Nothing changes in a real turn (the weight is at 0.15 either way) nor with a camera that rests. Off by default: `fsr_velocity=2` (0 to 8)
+The change is that of the ground; foliage and walls change more: 1.25 to 2.45 and 0.55 to 1.22, points over 12 of 255 in the
+foliage 1.3 to 2.7 %. Nothing changes in a real turn (the weight is at 0.15 either way) nor with a camera that rests. Off by default: `fsr_velocity=2` (0 to 8)
 in graphics.state, `BB_FSR_VELOCITY`. Set in `fsr_tune.cpp`: AMD's own setter stops at 1. `fsr_test=<bits>`: 1 no HDR flag, 2 no
 auto exposure, 4 no moved guard, 8 motion 0, 16 AMD's debug view. **Not yet seen on the device.**
 `UpscaleCore::Output` lost its motion pictures at the end of `Record`: recordings held zeros for motion and distance. Fixed.
