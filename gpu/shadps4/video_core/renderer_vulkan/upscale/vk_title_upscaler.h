@@ -136,6 +136,7 @@ private:
     bool blend_drawn = false; ///< the SMAA blend pass is being drawn into tone_output
     bool blend_seen = false;  ///< this frame has had that pass after the scene's end
     bool blend_known = false; ///< and the last one
+    bool blend_unfit = false; ///< that pass's target cannot be drawn reduced and written back
     bool took_blend = false;  ///< the picture upscaled last was that pass's
     std::atomic<bool> want_motion{false};
     vk::UniqueDescriptorSetLayout sgsr_layout;

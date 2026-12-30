@@ -221,14 +221,16 @@ void TitleUpscaler::OnDraw(const Scene::Draw& draw, const Shader::Info* ps,
     // PORT-PAD3 SGSR 1: a spatial upscaler wants a picture that is already anti-aliased, and it sharpens the steps SMAA
     // looks for. So the tone mapping's output stays small until the SMAA blend pass has been drawn from it; the
     // picture taken is then that pass's target. (Only when the frame before had the pass.)
-    if (tone_output && sgsr && !blend_drawn && blend_known && SgsrSmaaPlace() == SmaaBefore) {
+    if (tone_output && sgsr && !blend_drawn && blend_known && !blend_unfit && SgsrSmaaPlace() == SmaaBefore) {
         if (!blend) return;
         if (AfterTone(color)) {
             tone_output = color;
             blend_drawn = true;
             return;
         }
-        // (A target that cannot be taken: the upscale here, before the blend.)
+        // A target that cannot be taken: the upscale here, before the blend, and from the next frame on before SMAA.
+        blend_unfit = true;
+        std::printf("Scene: SGSR 1 cannot take the SMAA blend's target: SMAA runs after it\n");
     }
     // bbport AfterTone: the tone mapping has been drawn (at the render size); this is the draw after it.
     if (tone_output) {

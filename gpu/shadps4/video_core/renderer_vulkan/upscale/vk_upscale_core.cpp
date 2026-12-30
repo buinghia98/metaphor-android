@@ -57,7 +57,8 @@ constexpr u32 Slices = 4;
 /// PORT-PAD3: how soon FSR 3.1 gives its history less weight when the camera moves (weight 0.15 from 0.5 / this pixels of a
 /// 3840x2160 picture a frame). AMD's is 1. This game's camera always sways, 0.2 to 0.8 such pixels a frame while the player
 /// stands: the long history was then resampled every frame and lost its detail (docs/mt/upscale.md).
-constexpr float FsrVelocity = 2.0f;
+/// Below 0: left at AMD's value (the default until seen on the device); 2 is the proposal.
+constexpr float FsrVelocity = -1.0f;
 constexpr u32 Queries = 4; ///< start, after motion, after upscale, after output
 
 /// One compute pass: `sampled` combined image samplers, then `storage` storage images.
