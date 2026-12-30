@@ -78,6 +78,10 @@ inline std::atomic<int> gsr2_still{-1};
 /// PORT-PAD3 SGSR 1: where the game's SMAA is made. 1: on the small picture, before the upscale; 0: on the upscaled one;
 /// 2: left out. -1: BB_SGSR_SMAA, else 1.
 inline std::atomic<int> sgsr_smaa{-1};
+/// PORT-PAD3: the game's SMAA drawn small reads its edges from the small picture they were drawn into. 0: from a copy
+/// stretched to 1920x1080, as before (its searches then go wrong); 1: always; 2: only before SGSR 1.
+/// -1: BB_SMAA_SMALL, else 2.
+inline std::atomic<int> smaa_small{-1};
 /// PORT-PAD3 FSR 3.1's velocityFactor (AMD's own constant is 1; 0 to 8). -1: BB_FSR_VELOCITY, else the built-in value.
 inline std::atomic<float> fsr_velocity{-1.0f};
 /// PORT-PAD3 diagnosis of FSR 3.1, bits: 1 without the HDR flag, 2 without auto exposure, 4 no moved guard,

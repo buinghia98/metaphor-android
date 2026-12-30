@@ -88,6 +88,8 @@ public:
     }
     /// PORT-PAD3: the size the game's SMAA is drawn at when it is not its own; else empty.
     [[nodiscard]] SceneResolution::Size SmaaSize() const;
+    /// PORT-PAD3: whether SMAA, drawn at SmaaSize(), samples what it drew at that size (bbport_live.h smaa_small).
+    [[nodiscard]] bool SmaaReadsSmall() const;
     /// The display pass: a frame ends.
     void OnFrameStart();
     /// PORT-PAD3: the frame's scene has ended. Unlike AfterSceneEnd(), a later pass with three targets and a depth

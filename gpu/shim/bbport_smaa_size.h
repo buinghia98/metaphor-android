@@ -46,4 +46,10 @@ inline unsigned Patch(std::uint32_t* words, std::size_t count, Vulkan::SceneReso
     return written;
 }
 
+/// PORT-PAD3 bbport_live.h smaa_small (0 never, 1 always, else before SGSR 1): whether SMAA drawn at a size below the full
+/// one reads its edges from the picture of that size. `whole`: the whole frame is drawn small, not the scene alone.
+constexpr bool ReadsSmall(int where, bool sgsr, bool whole) {
+    return where == 1 || (where != 0 && sgsr && !whole);
+}
+
 } // namespace BbSmaaSize

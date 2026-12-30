@@ -15,6 +15,7 @@
 #include <vk_mem_alloc.h>
 
 #include "bbport_settings.h"
+#include "bbport_smaa_size.h"
 #include "shader_recompiler/info.h"
 #include "video_core/host_shaders/scene_sides_comp.h"
 #include "video_core/host_shaders/scene_write_comp.h"
@@ -157,6 +158,16 @@ bool TitleUpscaler::UpscaledFromSmaller() const noexcept {
 SceneResolution::Size TitleUpscaler::SmaaSize() const {
     if (DrawnSmall()) return BbOutput::Drawn();
     return tone_output && RasterScaling() ? scene_targets.Size() : SceneResolution::Size{};
+}
+
+bool TitleUpscaler::SmaaReadsSmall() const {
+    static const int started = [] {
+        const char* env = std::getenv("BB_SMAA_SMALL");
+        return env && env[0] >= '0' && env[0] <= '2' ? env[0] - '0' : 2;
+    }();
+    const int live = BbLive::smaa_small.load(std::memory_order_relaxed);
+    return SmaaSize() != SceneResolution::Size{} &&
+           BbSmaaSize::ReadsSmall(live < 0 ? started : live, mode == BbSettings::UpscalerSgsr1 && !taa, DrawnSmall());
 }
 
 // bbport: on a screen that is not 16:9 the picture that is shown has fewer points than the game's 1920x1080

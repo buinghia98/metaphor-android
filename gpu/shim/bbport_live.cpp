@@ -96,6 +96,9 @@ bool ApplyByHand(const std::string& key, const std::string& value) {
     } else if (key == "sgsr_smaa") { // PORT-PAD3
         const int where = value.empty() ? -1 : std::atoi(value.c_str());
         sgsr_smaa = where >= 0 && where <= 2 ? where : -1;
+    } else if (key == "smaa_small") { // PORT-PAD3
+        const int where = value.empty() ? -1 : std::atoi(value.c_str());
+        smaa_small = where >= 0 && where <= 2 ? where : -1;
     } else if (key == "fsr_velocity") { // PORT-PAD3
         const float factor = value.empty() ? -1.0f : float(std::atof(value.c_str()));
         fsr_velocity = factor >= 0.0f && factor <= 8.0f ? factor : -1.0f;

@@ -4917,6 +4917,21 @@ bool Rasterizer::SmaaPatched(const Shader::Info& stage) const {
            BbSmaaSize::Program(stage.pgm_hash);
 }
 
+// PORT-PAD3: SMAA's weights pass samples the edges at normalized coordinates plus offsets of whole texels. An offset
+// makes a binding `needs_native`, right for a shader that counts in the full size's texels; this one, whose constants
+// are those of the drawn size, wants texels of the picture the edges were drawn into. From the stretched copy the
+// searches along an edge and the crossings at its ends came out wrong: steps stayed, thin lines became dotted.
+bool Rasterizer::SmaaReadsSmall(const Shader::Info& stage) const {
+    if (!BbSmaaSize::Program(stage.pgm_hash) || !title_upscaler || !title_upscaler->SmaaReadsSmall()) {
+        return false;
+    }
+    static bool told = false;
+    if (!std::exchange(told, true)) {
+        std::printf("SMAA reads its edges at the drawn size\n");
+    }
+    return true;
+}
+
 bool Rasterizer::SmaaConstants(const Shader::Info& stage, const PreparedStage* prepared, u32 buffer_index,
                                const RingBinding* ring, u64 alignment) {
     const auto& desc = stage.buffers[buffer_index];
@@ -5333,6 +5348,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     boost::container::small_vector<bool, 16> binding_proxy_ok;
     const bool sample_proxies = !BbToggle::Disabled(BbToggle::SampleSceneProxies) &&
                                 !on_helper && scene_targets->Reduced();
+    const bool offsets_small = sample_proxies && SmaaReadsSmall(stage); // PORT-PAD3
 
     for (u32 image_index = 0; image_index < stage.images.size(); ++image_index) {
         const auto& image_desc = stage.images[image_index];
@@ -5375,7 +5391,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                 ? static_cast<u32>(tsharp.last_level - tsharp.base_level + 1)
                 : 1u;
         const bool proxy_candidate = sample_proxies && num_bindings == 1 &&
-                                     !image_desc.needs_native && !image_desc.is_written &&
+                                     (!image_desc.needs_native || offsets_small) && !image_desc.is_written &&
                                      mip_fallback_mode == Shader::MipStorageFallbackMode::None;
 
         auto& desc_entry =
@@ -5713,6 +5729,7 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         std::copy_n(prepared->image_hashes, count, set.hashes.begin());
         return false;
     }
+    const bool offsets_small = SmaaReadsSmall(stage); // PORT-PAD3 (its key may change between two frames)
     // Every image still has the backing its view belongs to and needs no refresh.
     for (u32 i = 0; i < count; ++i) {
         const auto& entry = set.entries[i];
@@ -5725,7 +5742,7 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         const bool proxies_on = !BbToggle::Disabled(BbToggle::SampleSceneProxies);
         if (image.backing != entry.backing || image.binding.needs_rebind ||
             image.binding.is_target || !texture_cache.IsUpToDate(entry.id) ||
-            (entry.proxy ? !proxies_on ||
+            (entry.proxy ? !proxies_on || (stage.images[i].needs_native && !offsets_small) ||
                                !scene_targets->ProxyCurrent(image, entry.range.base.level,
                                                             entry.range.extent.levels)
                          : image.scene_proxy && proxies_on) ||
