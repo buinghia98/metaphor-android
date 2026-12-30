@@ -32,6 +32,7 @@ void main() {
     barrier();
     bool inside = p.x < pc.W && p.y < pc.H, ui = false;
     vec4 glass = vec4(0.0, 0.0, 0.0, 1.0);
+    float own = 0.0;
     vec3 base = vec3(0.0), f = vec3(0.0), l = vec3(0.0), q = vec3(0.0);
     if (inside) {
         f = texelFetch(fin, p, 0).rgb;
@@ -42,7 +43,8 @@ void main() {
             ui = any(greaterThan(abs(q - b), vec3(0.5 / 255.0)));
             if (ui) {
                 base = b;
-                atomicMax(painted, uint(paint(f, b) * 255.0 + 0.5));
+                own = paint(f, b);
+                atomicMax(painted, uint(own * 255.0 + 0.5));
             }
         }
     }
@@ -52,7 +54,7 @@ void main() {
         if (ui) {
             float w = float(painted) / 255.0;
             glass = vec4(enc(dec(f) * w), 1.0 - w);
-            imageStore(pre, p, vec4(mix(f, base, w), 1.0));
+            imageStore(pre, p, vec4(mix(f, base, own), 1.0)); // (by its own: `base` lacks the tint, seen where it moves out)
         } else {
             imageStore(pre, p, vec4(f, 1.0));
         }
