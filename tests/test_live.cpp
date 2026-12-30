@@ -73,6 +73,7 @@ int main() {
     assert(BbSettings::UpscalerFromName("taau") == BbSettings::UpscalerTaa &&
            BbSettings::UpscalerFromName("taa") == BbSettings::UpscalerTaa &&
            BbSettings::UpscalerFromName("gsr2") == BbSettings::UpscalerGsr2 &&
+           BbSettings::UpscalerFromName("sgsr1") == BbSettings::UpscalerSgsr1 &&
            BbSettings::UpscalerFromName("off") == BbSettings::UpscalerOff &&
            BbSettings::UpscalerFromName("x") == -1);
     assert(Size("1280x720") == (1280ull << 32 | 720) && Size("2560x1440") != 0);

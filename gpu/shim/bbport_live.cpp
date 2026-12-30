@@ -92,6 +92,14 @@ bool ApplyByHand(const std::string& key, const std::string& value) {
         gsr2_still = number;
     } else if (key == "gsr2_edges") {
         gsr2_edges = number;
+    } else if (key == "sgsr_smaa") { // PORT-PAD3
+        const int where = value.empty() ? -1 : std::atoi(value.c_str());
+        sgsr_smaa = where >= 0 && where <= 2 ? where : -1;
+    } else if (key == "fsr_velocity") { // PORT-PAD3
+        const float factor = value.empty() ? -1.0f : float(std::atof(value.c_str()));
+        fsr_velocity = factor >= 0.0f && factor <= 8.0f ? factor : -1.0f;
+    } else if (key == "fsr_test") { // PORT-PAD3
+        fsr_test = value.empty() ? 0 : std::atoi(value.c_str()) & 31;
     } else if (key == "scene_prepass") {
         scene_prepass = number;
     } else if (key == "scene_mip_bias") {

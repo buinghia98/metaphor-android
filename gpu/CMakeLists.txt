@@ -96,6 +96,11 @@ add_subdirectory(shader)
 set(FFX_VK_PORTABLE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(FFX_VK_PORTABLE_BUILD_PROBE OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/fsr-vulkan EXCLUDE_FROM_ALL)
+# PORT-PAD3: the upscaler's dispatch goes through upscale/fsr_tune.cpp.
+target_compile_definitions(ffx_vulkan_portable PRIVATE ffxFsr3UpscalerContextDispatch=bbFsr3UpscalerContextDispatch)
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/shadps4/video_core/renderer_vulkan/upscale/fsr_tune.cpp PROPERTIES
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr-vulkan/upstream/ffx-1.1.4/sdk/include;${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr-vulkan/upstream/ffx-1.1.4/sdk/src/components;${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr-vulkan/upstream/ffx-1.1.4/sdk/src/shared"
+    COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr-vulkan/src/ffx_1_1_4_portability.hpp")
 
 # Host shaders -> headers (same scheme as shadPS4's host_shaders/CMakeLists.txt).
 set(SHADER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/shadps4/video_core/host_shaders)
@@ -130,6 +135,7 @@ add_host_shader(scene_motion.comp scene_motion_comp)
 add_host_shader(taau.comp taau_comp)
 add_host_shader(scene_output.comp scene_output_comp)
 add_host_shader(scene_write.comp scene_write_comp)
+add_host_shader(sgsr1.comp sgsr1_comp) # PORT-PAD3
 add_host_shader(scene_sides.comp scene_sides_comp)
 add_host_shader(scene_moved.comp scene_moved_comp)
 # PORT-PAD3 Native FG (upscale/vk_native_fg.cpp); from BananaNative (MIT), but snap and compose

@@ -87,7 +87,8 @@ echo "Display: aspect ratio $aspect_setting ($an:$ad), output $output (surface $
 # off (the default until measured), taau, fsr3 or gsr2; the upscaler takes the scene at 1/1, 1/1.5, 1/1.7, 1/2 or 1/3 (preset 0..4,
 # docs/mt/upscale.md). The game itself keeps its own render size.
 [ "$upscaler" = taa ] && upscaler=taau   # the runtime's own name for it
-case $upscaler in off|taau|gsr2|fsr3) ;; *) upscaler=off ;; esac
+case $upscaler in off|taau|gsr2|fsr3|sgsr1) ;; # PORT-PAD3 sgsr1
+    *) upscaler=off ;; esac
 case $preset in 0|1|2|3|4) ;; *) preset=3 ;; esac
 echo "Upscaler setting: $upscaler, preset $preset"
 # Direct memory: the runtime's usual size (a guess for this game, BB_DMEM_MB overrides).

@@ -414,3 +414,36 @@ Cost, expected from a 1080p perf.log with a 720p scene (write back 2.56 ms, mask
 outlines, near and far; colours as without upscaler; nothing trails behind the running figure; main menu right. GSR 2 27.1 fps against
 25.5 the old way (one window each). Not looked at: day, battle, cutscene. The write back still runs at 1920x1080 (colour and sharpening).
 TAA (the Anti-aliasing row) takes the same picture whatever this key says.
+
+## FSR 3.1 soft while the player stands: the camera's sway (PORT-PAD3, 2026-12-31)
+
+Two recordings from the Pad 3 (Grand Trad, 1130x636, standing and turning), checked on the PC. The inputs are right: taking
+the last frame to this one with the recorded jitter and motion leaves an error of 1.46 of 255 (standing) and 1.31 (turning),
+each other sign, scale or neighbouring frame's camera leaves more (jitter off 2.80, turned round 4.30; motion off 1.61 and
+6.22). The camera is never still: it sways 0.2 to 0.8 pixels of a 3840x2160 picture a frame. FSR then resamples its whole
+history every frame, and each time some detail goes. AMD cuts the history's weight to 0.15 when the camera moves, but only from
+0.5 such pixels on; the sway is just under it. A copy of the accumulation in Python (without locks and shading change), detail
+kept against all 32 frames' samples put together, mean change of a point from frame to frame:
+
+| velocityFactor | ground | wall | foliage | PSNR | change, of 255 |
+|---|---|---|---|---|---|
+| 0 | 57 % | 42 % | 47 % | 28.0 dB | 0.06 |
+| 1 (AMD) | 70 | 52 | 57 | 29.0 | 0.10 |
+| **2 (proposed)** | 83 | 72 | 74 | 30.3 | 0.20 |
+| 8 | 84 | 73 | 74 | 30.2 | 0.20 |
+
+The change is that of the ground; foliage and walls change more: 1.25 to 2.45 and 0.55 to 1.22, points over 12 of 255 in the
+foliage 1.3 to 2.7 %. Nothing changes in a real turn (the weight is at 0.15 either way) nor with a camera that rests. Off by default: `fsr_velocity=2` (0 to 8)
+in graphics.state, `BB_FSR_VELOCITY`. Set in `fsr_tune.cpp`: AMD's own setter stops at 1. `fsr_test=<bits>`: 1 no HDR flag, 2 no
+auto exposure, 4 no moved guard, 8 motion 0, 16 AMD's debug view. **Not yet seen on the device.**
+`UpscaleCore::Output` lost its motion pictures at the end of `Record`: recordings held zeros for motion and distance. Fixed.
+
+## SGSR 1 (`upscaler=sgsr1`, PORT-PAD3)
+
+Qualcomm's one-pass spatial upscaler (`host_shaders/sgsr1.comp`), presets as the others. No jitter, history, moved guard or
+mask step; mip bias log2 of the scale; the motion pass only after `WantMotion(true)`. The input is the tone mapped picture
+(always, whatever `scene_after_tone` says), read from the reduced target and written straight into the game's full-size one.
+It smooths no edges, so the game's SMAA stays: by default it runs on the small picture and the upscale follows its blend pass
+(SMAA wants unscaled steps, and costs less there). `sgsr_smaa=0`: the upscale first, SMAA at 1920x1080; `2`: no SMAA.
+Sharpening off is the filter alone (EdgeSharpness 1), `sharpen=1` with `sharpness=0.5` Qualcomm's own 2. At preset 0 nothing is
+done. **Not yet seen on the device.**
