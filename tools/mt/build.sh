@@ -18,7 +18,10 @@ deps=$root/.local-deps
 ndk=$deps/ndk29
 bb=$deps/bb-android
 headers=$deps/bb-root/usr
-llvm=$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin
+# The NDK's host toolchain folder: darwin-x86_64 on a Mac, linux-x86_64 on Linux.
+prebuilt=$ndk/toolchains/llvm/prebuilt/darwin-x86_64
+[[ -d $prebuilt ]] || prebuilt=$ndk/toolchains/llvm/prebuilt/linux-x86_64
+llvm=$prebuilt/bin
 for tool in cmake ninja glslang pkg-config rsync python3; do
     command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
 done
@@ -110,7 +113,7 @@ stripped() { "$llvm/llvm-strip" --strip-debug -o "$tmp/file" "$1"; cp -f "$tmp/f
 stripped "$build/bb-probe" "$dev/bin/bb-probe"
 stripped "$build/gpu/libbbgpu.so" "$dev/lib/libbbgpu.so"
 stripped "$build/libbbcpu.so" "$dev/lib/libbbcpu.so"
-cp -f "$ndk/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$dev/lib/"
+cp -f "$prebuilt/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$dev/lib/"
 if [[ -z ${aot_bad:-} ]]; then cp -f "$aot" "$dev/lib/libmtaot.so"; else rm -f "$dev/lib/libmtaot.so"; fi
 rsync -rt "$data/out/boot-linked.bin" "$dev/data/"
 python3 -B scripts/content_profile.py "$data/game" --out "$dev/data" >/dev/null
@@ -135,7 +138,7 @@ else
 fi
 
 # Every undefined symbol must come from the NDK, our libraries or (runtime_* of libbbgpu) bb-probe.
-sysroot=$ndk/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/$api
+sysroot=$prebuilt/sysroot/usr/lib/aarch64-linux-android/$api
 outputs=("$dev/bin/bb-probe" "$dev/lib/libbbgpu.so" "$dev/lib/libbbcpu.so")
 provided=$root/out/provided-symbols.txt
 { "$llvm/llvm-nm" -D --defined-only "${outputs[@]}" "$dev/lib/libc++_shared.so" \
