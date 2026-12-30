@@ -30,6 +30,7 @@
 #include "video_core/renderer_vulkan/vk_draw_pipe.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
+#include "video_core/renderer_vulkan/upscale/vk_native_fg.h"
 #include "video_core/renderer_vulkan/upscale/vk_title_upscaler.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -74,6 +75,10 @@ public:
 
     [[nodiscard]] TemporalUpscaler& GetUpscaler() noexcept {
         return *upscaler;
+    }
+    /// PORT-PAD3: null for a title without a known scene.
+    [[nodiscard]] NativeFg* GetNativeFg() noexcept {
+        return native_fg.get();
     }
 
     [[nodiscard]] VideoCore::TextureCache& GetTextureCache() noexcept {
@@ -532,6 +537,7 @@ private:
     std::unique_ptr<TemporalUpscaler> upscaler; // bbport: FSR (docs/upscaler.md)
     /// Upscaling for titles other than Bloodborne (upscale/), else null.
     std::unique_ptr<TitleUpscaler> title_upscaler;
+    std::unique_ptr<NativeFg> native_fg; ///< PORT-PAD3
     /// BB_HIDDEN_CULL: whether the draw (a MeshLod::Draw) is left out.
     template <class Mesh>
     bool LeaveHidden(const GraphicsPipeline* pipeline, const Mesh& mesh);

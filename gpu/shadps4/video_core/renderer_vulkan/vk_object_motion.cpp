@@ -86,6 +86,7 @@ ObjectMotion::ObjectMotion(const Instance& instance_, Scheduler& scheduler_)
     Shader::MotionVectors::params_address = params_address;
     Shader::MotionVectors::positions_address = positions_address;
     enabled = true;
+    history.diagnose = BbStats::enabled;
     std::printf("Object motion: on (%u vertices per frame)\n", PositionsPerFrame);
 }
 
@@ -106,11 +107,13 @@ void ObjectMotion::OnFrameStart() {
     }
     if (BbStats::enabled && (frame % 600) == 0 && history.stats.draws) {
         const auto& s = history.stats;
-        std::printf("Object motion: %llu draws, %llu stored, %llu with history, %llu unmatched, "
+        std::printf("Object motion: %llu draws, %llu stored, %llu with history, %llu unmatched (%llu by their place, %llu but for "
+                    "their buffers' addresses), "
                     "%llu capacity skips, %llu invalid, %llu still (600 frames); last frame %u/%u vertices; "
                     "index ranges %llu reused, %llu scanned (%llu found changed), %zu cached\n",
                     (unsigned long long)s.draws, (unsigned long long)s.stored,
                     (unsigned long long)s.loaded, (unsigned long long)s.unmatched,
+                    (unsigned long long)s.jumped, (unsigned long long)s.readdressed,
                     (unsigned long long)s.exhausted, (unsigned long long)s.invalid,
                     (unsigned long long)s.still,
                     history.Used(), PositionsPerFrame, (unsigned long long)index_ranges.stats.hits,

@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// PORT-PAD3 Native FG: one generated frame between two real ones, from the scene's depth and motion vectors
+// (BananaNative's motion-vector frame generator, MIT, c7da780f; its shaders are in host_shaders/nfg). The host side
+// is written anew. Off unless BB_NATIVE_FG=1 or graphics.state native_fg=1; never together with Bloodframe.
+//
+// A frame's steps, all in the draw scheduler's order on the one graphics queue, so that two sets of pictures
+// (this frame's and the last one's) are enough however many frames are in flight:
+//   OnScene  with the upscale (TitleUpscaler::Run): depth, vectors, depth edges, at the render size
+//   OnDraw   before the first interface draw after the scene: the picture without interface
+//   Generate after the finished frame (Presenter::PrepareFrame): the interface apart, then the frame between
+// Any step missing or not trusted: no generated frame, the real one is shown alone.
+#pragma once
+
+#include <memory>
+#include "common/types.h"
+#include "video_core/renderer_vulkan/upscale/title_scene.h"
+#include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/texture_cache/image.h"
+
+namespace VideoCore {
+class TextureCache;
+}
+
+namespace Vulkan {
+
+class Instance;
+class Runtime;
+class Scheduler;
+class SceneTargets;
+
+class NativeFg {
+public:
+    NativeFg(const Instance& instance, Scheduler& scheduler, VideoCore::TextureCache& texture_cache,
+             Runtime& runtime, SceneTargets& scene_targets);
+    ~NativeFg();
+
+    /// Chosen by the player (any thread).
+    [[nodiscard]] static bool Wanted() noexcept;
+    /// What the presenting thread wants from the next frames (its pacer, one frame behind): `feed` the history
+    /// goes on, `generate` a frame between is wanted.
+    static void Publish(bool feed, bool generate) noexcept;
+
+    /// The most of the presenter's frames out at once while frames are generated (BB_NATIVE_FG_FRAMES, 3).
+    [[nodiscard]] static u32 FramesCap() noexcept;
+    /// The debug view that puts the generated frame in the real one's place too.
+    [[nodiscard]] static bool WritesReal() noexcept;
+
+    struct SceneInputs {
+        vk::ImageView depth;  ///< depth aspect, render size, General
+        vk::ImageView motion; ///< RG16F, previous minus current in render pixels, jitter left out; null: none
+        u32 width = 0, height = 0;
+        bool reversed = false; ///< the nearer surface has the larger depth
+        bool cut = false;      ///< the last frame says nothing about this one
+    };
+    void OnScene(const SceneInputs& in);
+    /// A draw whose targets are resolved. `after_scene`: the scene has ended; `interface`: a 2D draw.
+    void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface);
+    /// `real`, the finished frame (General, sampled), into `to` (undefined content, transfer destination; left in
+    /// General): the frame between the last one and it. False: nothing was recorded into `to`.
+    /// Ends this frame's collection in any case. `recorded`: commands were recorded.
+    bool Generate(vk::Image real, vk::ImageView real_view, vk::Format format, u32 width, u32 height,
+                  vk::Image to, bool& recorded);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+} // namespace Vulkan

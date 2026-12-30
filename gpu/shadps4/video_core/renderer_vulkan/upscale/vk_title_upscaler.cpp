@@ -20,6 +20,7 @@
 #include "video_core/host_shaders/scene_write_comp.h"
 #include "video_core/host_shaders/sgsr1_comp.h"
 #include "video_core/host_shaders/upscale_reactive_comp.h"
+#include "video_core/renderer_vulkan/upscale/vk_native_fg.h"
 #include "video_core/renderer_vulkan/upscale/metaphor_scene.h"
 #include "video_core/renderer_vulkan/upscale/vk_upscale_core.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -715,6 +716,14 @@ void TitleUpscaler::Run(const Shader::Info* ps, VideoCore::ImageId tone) {
         BbSettings::Get().upscaler = BbSettings::UpscalerTaa;
         reset = true;
         return;
+    }
+    if (native_fg) { // PORT-PAD3
+        native_fg->OnScene({.depth = in.depth,
+                            .motion = out.motion_view,
+                            .width = w,
+                            .height = h,
+                            .reversed = Scene::RangeOf(in.projection, in.depth_mapping).reversed,
+                            .cut = in.reset});
     }
 
     if (sgsr) { // PORT-PAD3: out.motion, motion_view and distance are there when WantMotion() asked

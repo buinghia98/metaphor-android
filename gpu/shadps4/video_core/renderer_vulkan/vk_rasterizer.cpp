@@ -118,6 +118,8 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
             instance, scheduler, texture_cache, runtime, *scene_targets,
             std::make_unique<Scene::MetaphorScene>());
         title_upscaler->SetObjectMotion(object_motion.get());
+        native_fg = std::make_unique<NativeFg>(instance, scheduler, texture_cache, runtime, *scene_targets);
+        title_upscaler->SetNativeFg(native_fg.get()); // PORT-PAD3
     }
     scheduler.EnableTimeline();
     submit_pace = SubmitPace::Pace{SubmitPace::Settings::From(
@@ -835,7 +837,14 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
                               : 0.0f};
     draw.viewport_x_sign = viewport.xscale < 0.0f ? -1.0f : 1.0f;
     draw.viewport_y_sign = viewport.yscale < 0.0f ? -1.0f : 1.0f;
+    // PORT-PAD3: an upscaler that needs no vectors (SGSR 1, where there is one) makes them for the frame generation.
+    [](auto& upscaler) {
+        if constexpr (requires { upscaler.WantMotion(true); }) upscaler.WantMotion(NativeFg::Wanted());
+    }(*title_upscaler);
     title_upscaler->OnDraw(draw, ps, color, depth);
+    if (NativeFg::Wanted() && title_upscaler->AfterSceneEnd()) { // PORT-PAD3
+        native_fg->OnDraw(draw, color, true, Draws2D(pipeline));
+    }
 }
 
 void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
@@ -2140,6 +2149,16 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             }
         }
         push_data.motion_param = 0;
+        // PORT-PAD3: the anchor is Bloodborne's: its bone palettes by their sizes, half a unit a frame in metres. In
+        // another title those buffers are other things, and an object may go several units (centimetres) a frame:
+        // such a one lost its history. BB_OBJECT_MOTION_MATCH, bits (0, as before, by default): 1 no anchor, 2 the
+        // vertex buffers' addresses are left out of a draw's identity (its index buffer and its turn remain).
+        static const int title_match = [] {
+            const char* env = std::getenv("BB_OBJECT_MOTION_MATCH");
+            return env ? std::atoi(env) : 0;
+        }();
+        if (title_motion && (title_match & 1)) anchor = {};
+        const u64 geometry = title_motion && (title_match & 2) ? 1 : motion_geometry;
         // A title: a draw moves by itself when the chip wrote its vertices (compute skinning) or
         // the matrix at s4 (local to world) is not last frame's.
         bool title_moves = false;
@@ -2159,7 +2178,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                 if (constants.GetSize() >= 64 &&
                     ReadGuestWords(this, constants.base_address, world.data(), 16)) {
                     title_moves = object_motion->Moving({.shader = vs.pgm_hash,
-                                                         .geometry = motion_geometry,
+                                                         .geometry = geometry,
                                                          .indices = index_address,
                                                          .index_count = regs.num_indices,
                                                          .instances = instances,
@@ -2171,7 +2190,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             title_moving += title_moves;
         }
         if (title_motion ? title_moves : !gated || object_motion->Moving({.shader = vs.pgm_hash,
-                                             .geometry = motion_geometry,
+                                             .geometry = geometry,
                                              .indices = index_address,
                                              .index_count = regs.num_indices,
                                              .instances = instances,
@@ -2206,7 +2225,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             }
             push_data.motion_param = object_motion->PrepareDraw({
                 .shader = vs.pgm_hash,
-                .geometry = motion_geometry,
+                .geometry = geometry,
                 .indices = index_address,
                 .topology = topology,
                 .instance_data = instance_data,

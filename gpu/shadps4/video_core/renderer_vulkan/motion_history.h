@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <unordered_set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -296,8 +297,10 @@ public:
         uint32_t store{}, load{}, vertices{}, instances{}, first_vertex{}, first_instance{};
     };
     struct Stats {
-        uint64_t draws{}, stored{}, loaded{}, unmatched{}, exhausted{}, invalid{}, still{}, jumped{};
+        uint64_t draws{}, stored{}, loaded{}, unmatched{}, exhausted{}, invalid{}, still{}, jumped{}, readdressed{};
     } stats;
+    /// PORT-PAD3: count the unmatched draws that last frame had but for their vertex buffers' addresses.
+    bool diagnose = false;
 
     // A small skeleton (weapon, prop; most are static world pieces) only needs history
     // while its bone palette changes: with last frame's bones its motion is the camera's.
@@ -325,6 +328,8 @@ public:
         previous.swap(current);
         current.clear();
         occurrences.clear();
+        seen_previous.swap(seen_current);
+        seen_current.clear();
         gate_previous.swap(gate_current);
         gate_current.clear();
         gate_occurrences.clear();
@@ -343,6 +348,12 @@ public:
             return {};
         }
         const auto* prev = previous.find(key);
+        uint64_t loose = 0;
+        if (diagnose) {
+            Key other = key;
+            other.draw.geometry = 0;
+            loose = Hash{}(other);
+        }
         Allocation result{0, 0, draw.vertices.count, draw.instances,
                           draw.vertices.first, draw.first_instance};
         if (prev && !prev->anchor.Near(anchor)) {
@@ -354,7 +365,9 @@ public:
             ++stats.loaded;
         } else {
             ++stats.unmatched;
+            stats.readdressed += diagnose && seen_previous.contains(loose);
         }
+        if (diagnose) seen_current.insert(loose);
         if (count <= capacity - used) {
             result.store = 1 + uint32_t(frame & 1) * capacity + used;
             used += uint32_t(count);
@@ -393,6 +406,7 @@ private:
     };
     FlatMap<Key, Stored, Hash> previous, current;
     FlatMap<Key, uint32_t, Hash> occurrences;
+    std::unordered_set<uint64_t> seen_previous, seen_current;
     struct GateHash {
         size_t operator()(const GateKey& key) const {
             uint64_t h = 0;

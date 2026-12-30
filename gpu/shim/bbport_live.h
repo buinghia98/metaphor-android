@@ -88,6 +88,13 @@ inline std::atomic<int> scene_mip_bias{-1};
 /// The figures' own motion vectors used by the upscaler; only where they were made at the start
 /// (BB_SCENE_OBJECT_MOTION=1, metaphor.ini object_motion=1). -1: used, 0: not.
 inline std::atomic<int> object_motion{-1};
+/// PORT-PAD3 Native FG (upscale/vk_native_fg.h). -1: BB_NATIVE_FG (off), BB_NATIVE_FG_UI (1: under the interface),
+/// BB_NATIVE_FG_VIEW (0; 1 sides, 2 vectors, 3 edges, 4 no interface, 5 interface, 7 generated only, 8 the real frame
+/// through the generated one's path), BB_NATIVE_FG_RULES (bits).
+inline std::atomic<int> native_fg{-1};
+inline std::atomic<int> native_fg_ui{-1};
+inline std::atomic<int> native_fg_view{-1};
+inline std::atomic<int> native_fg_rules{-1};
 
 /// Measuring on the device without a restart (docs/mt/perf.md "The city"). 1: the mesh lists' report every 5 s, who
 /// writes GPU-written ranges, and one frame's passes and proxy copies named in the log. 0: off.

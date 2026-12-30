@@ -142,8 +142,9 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
       // bbport: Lossless Scaling frame generation first: the multiplier that runs at start sets the
       // swapchain's buffer count and the app's presentation mode (the state file, bb_lsfg_state.h).
       lsfg_requested{BbLsfgState::Initial()}, lsfg_watch{lsfg_requested},
-      lsfg{Lsfg::Create(instance, lsfg_requested)},
-      swapchain{instance, window, lsfg ? lsfg->Multiplier() : 0},
+      lsfg{NativeFg::Wanted() ? nullptr : Lsfg::Create(instance, lsfg_requested)},
+      native_fg_on{NativeFg::Wanted()}, // PORT-PAD3
+      swapchain{instance, window, FrameGenMultiplier()},
 #else
       swapchain{instance, window},
 #endif
@@ -173,7 +174,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     }
 
 #ifdef __ANDROID__
-    BbFramegen::WatchMovies(lsfg != nullptr);
+    BbFramegen::WatchMovies(FrameGenMultiplier() != 0);
     ApplyFramesCap();
 #endif
     fsr_settings.enable = EmulatorSettings.IsFsrEnabled();
@@ -602,6 +603,38 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         generated_frame = gen;
     }
     render_frame(frame, image_view, image_size);
+#ifdef __ANDROID__
+    // PORT-PAD3 Native FG: recorded after the real frame, which it is made from, in a submission of its own: the real
+    // one does not wait for it. Not counted as a frame of the game.
+    u64 last_tick = frame->ready_tick;
+    if (NativeFg* const native = rasterizer->GetNativeFg(); native && NativeFg::Wanted()) {
+        Frame* const gen = GetRenderFrame();
+        bool recorded = false;
+        const bool same = gen->width == frame->width && gen->height == frame->height;
+        const bool made = native->Generate(frame->image, frame->image_view,
+                                           same ? swapchain.GetSurfaceFormat().format : vk::Format::eUndefined,
+                                           frame->width, frame->height, gen->image, recorded);
+        if (recorded) {
+            gen->ready_semaphore = draw_scheduler.GetWorkSemaphore()->Handle();
+            gen->ready_tick = draw_scheduler.CurrentTick();
+            last_tick = gen->ready_tick;
+            if (made && NativeFg::WritesReal()) {
+                frame->ready_tick = gen->ready_tick;
+            }
+            SubmitInfo info{};
+            draw_scheduler.Flush(info);
+        }
+        if (made) {
+            frame->generated = gen;
+        } else {
+            std::scoped_lock lock{free_mutex};
+            free_queue.push(gen);
+            free_cv.notify_one();
+        }
+    }
+#else
+    const u64 last_tick = frame->ready_tick;
+#endif
     BbTimeline::Note(BbTimeline::PipeTask, 5, frame->ready_tick);
 
     // bbport: the GPU command thread runs at most BB_FRAMES_AHEAD (default 1) guest frames
@@ -614,7 +647,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         return env ? u32(std::max(0, std::atoi(env))) : 1u;
     }();
     if (frames_ahead) {
-        recent_frame_ticks.push_back(frame->ready_tick);
+        recent_frame_ticks.push_back(last_tick);
         while (recent_frame_ticks.size() > frames_ahead) {
             const u64 tick = recent_frame_ticks.front();
             recent_frame_ticks.pop_front();
@@ -733,6 +766,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         if (!is_reusing_frame) {
             last_submit_frame = frame;
             std::scoped_lock fl{free_mutex};
+            if (Frame* const generated = std::exchange(frame->generated, nullptr)) { // PORT-PAD3
+                free_queue.push(generated);
+            }
             free_queue.push(frame);
             free_cv.notify_one();
         }
@@ -745,6 +781,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     }
 #ifdef __ANDROID__
     // bbport: a change of the app's Lossless Scaling settings applies here, between two frames.
+    PollNativeFg();
     PollLsfgState();
 #endif
     // bbport: BB_LSFG_LATENCY (vk_frame_latency.h): a game frame's steps from here on.
@@ -773,6 +810,25 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // bbport: Lossless Scaling frame generation (vk_lsfg.h): the generated frames, then this one. Only
     // for frames of the size the output wants (the first frames, made before the output was known, are
     // not: the frame generation context is made once, for the right size).
+    // PORT-PAD3: Native FG first; the two never run together.
+    if (native_fg_on && is_game_frame && !is_reusing_frame) {
+        const vk::Extent2D extent = swapchain.GetExtent();
+        SetExpectedGameSize(s32(extent.width), s32(extent.height));
+        BbFramegen::Decision decision;
+        if (frame->width == expected_frame_width && frame->height == expected_frame_height) {
+            decision = PaceLsfg();
+        } else {
+            lsfg_pacer.Stop();
+        }
+        NativeFg::Publish(decision.feed, decision.count > 0);
+        if (decision.feed) {
+            PresentWithNativeFg(frame, decision);
+            FrameLatency::Finish(latency_id, 2);
+            free_frame();
+            DebugState.IncFlipFrameNum();
+            return;
+        }
+    }
     if (lsfg && is_game_frame && !is_reusing_frame) {
         const vk::Extent2D extent = swapchain.GetExtent();
         SetExpectedGameSize(s32(extent.width), s32(extent.height));
@@ -1033,8 +1089,17 @@ BbFramegen::Decision Presenter::PaceLsfg() {
     }
     const double target =
         BbFramegen::TargetFps(BbFramegen::FlipRate(), EmulatorSettings.GetFrameLimit());
-    const BbFramegen::Decision decision = lsfg_pacer.Next(
-        now_ms, target, lsfg->Multiplier(), lsfg_requested.screen_hz, movie);
+    // PORT-PAD3 Native FG: the app asks for a refresh rate that fits the frame limit alone and writes that down (30 at
+    // limit 30, where the panel stays at 60); no panel here is slower than 60. BB_NATIVE_FG_HZ: the rate by hand.
+    static const double native_hz = [] {
+        const char* env = std::getenv("BB_NATIVE_FG_HZ");
+        return env ? std::atof(env) : 0.0;
+    }();
+    const double screen_hz = !native_fg_on     ? double(lsfg_requested.screen_hz)
+                             : native_hz > 0.0 ? native_hz
+                                               : std::max(double(lsfg_requested.screen_hz), 60.0);
+    const BbFramegen::Decision decision =
+        lsfg_pacer.Next(now_ms, target, FrameGenMultiplier(), screen_hz, movie);
     if (const bool generating = decision.count > 0; generating != lsfg_generating) {
         lsfg_generating = generating;
         ApplyFramesCap();
@@ -1087,7 +1152,7 @@ void Presenter::PollLsfgState() {
     // movie step wrote one command buffer at once (docs/CRASH_NEWGAME_CUTSCENE.md). Paused, frames go out as
     // with frame generation off (no frame cap); the framegen context, its buffers and the swapchain stay as
     // they are, so pausing and resuming cost nothing. A 30 fps video gains nothing from generated frames.
-    if (lsfg) {
+    if (lsfg || native_fg_on) {
         // It resumes a while after the player is stopped: the game takes the movie down meanwhile (its audio
         // thread and the movie step), and that, too, is timed by sleeps.
         using Clock = std::chrono::steady_clock;
@@ -1116,6 +1181,10 @@ void Presenter::PollLsfgState() {
     if (next == lsfg_requested && (lsfg || !next.On())) {
         return;
     }
+    if (native_fg_on) { // PORT-PAD3: kept for when Native FG is off again
+        lsfg_requested = next;
+        return;
+    }
     ApplyLsfgState(next);
 }
 
@@ -1132,7 +1201,7 @@ void Presenter::ApplyLsfgState(const BbLsfgState::State& next) {
     lsfg_guard.Reset();
     lsfg_pacer.Stop();
     lsfg_generating = false;
-    if (next.On()) {
+    if (next.On() && !native_fg_on) { // PORT-PAD3: one engine
         lsfg = Lsfg::Create(instance, next);
     }
     // The swapchain follows what runs, not what was asked: the buffer count for the multiplier and
@@ -1152,18 +1221,75 @@ void Presenter::ApplyLsfgOutputMode() {
     {
         // bbport: a new buffer count recreates the swapchain (vkDeviceWaitIdle): as in Present.
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
-        swapchain.SetFrameGeneration(lsfg ? lsfg->Multiplier() : 0);
+        swapchain.SetFrameGeneration(FrameGenMultiplier());
     }
-    BbFramegen::WatchMovies(lsfg != nullptr);
+    BbFramegen::WatchMovies(FrameGenMultiplier() != 0);
     ApplyFramesCap();
 }
 
 void Presenter::ApplyFramesCap() {
     {
         std::scoped_lock lock{free_mutex};
-        frames_cap.store(lsfg && lsfg_generating ? lsfg->FramesCap() : 0, std::memory_order_relaxed);
+        // (PORT-PAD3 Native FG: a cycle is two of the pool's frames; the next one is made while one is being shown.)
+        frames_cap.store(!lsfg_generating ? 0
+                         : native_fg_on   ? NativeFg::FramesCap()
+                         : lsfg           ? lsfg->FramesCap()
+                                          : 0,
+                         std::memory_order_relaxed);
     }
     free_cv.notify_all();
+}
+
+// PORT-PAD3
+void Presenter::PollNativeFg() {
+    const bool wanted = NativeFg::Wanted() && rasterizer->GetNativeFg();
+    if (wanted == native_fg_on) {
+        return;
+    }
+    native_fg_on = wanted;
+    NativeFg::Publish(false, false);
+    std::printf("Native FG: %s\n", wanted ? "on (x2; Bloodframe off)" : "off");
+    ApplyLsfgState(BbLsfgState::State{lsfg_requested});
+}
+
+void Presenter::PresentWithNativeFg(Frame* frame, const BbFramegen::Decision& decision) {
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::time_point at) {
+        return std::chrono::duration<double, std::milli>(at.time_since_epoch()).count();
+    };
+    const u32 buffer_set = swapchain.Generation();
+    std::array<u32, 2> held{};
+    u32 count = 0;
+    Frame* const between = decision.count > 0 ? frame->generated : nullptr;
+    for (Frame* const shown : {between, frame}) {
+        if (shown && SubmitToSwapchain({.image = shown->image,
+                                        .width = shown->width,
+                                        .height = shown->height,
+                                        .frame = shown})) {
+            held[count++] = swapchain.CurrentIndex();
+        }
+    }
+    if (swapchain.Generation() != buffer_set) {
+        return; // the buffers were made again meanwhile: the held ones are gone with them
+    }
+    // A real frame keeps its place in the cycle when nothing was generated for it (a cut, no scene): the last
+    // frame stays on the screen for the missing one's turn.
+    const double now_ms = ms(Clock::now());
+    const bool cycle = decision.count > 0;
+    double at_ms = cycle ? BbFramegen::FirstHandMs(now_ms, lsfg_last_hand_ms, decision.spacing_ms) : now_ms;
+    if (cycle && count == 1) {
+        at_ms += decision.spacing_ms;
+    }
+    for (u32 k = 0; k < count; ++k) {
+        std::this_thread::sleep_until(Clock::time_point{std::chrono::duration_cast<Clock::duration>(
+            std::chrono::duration<double, std::milli>(at_ms + decision.spacing_ms * k))});
+        lsfg_last_hand_ms = ms(Clock::now());
+        swapchain.SelectImage(held[k]);
+        SendToApp(); // (it makes the buffers again when it must: the held rest is void then)
+        if (swapchain.Generation() != buffer_set) {
+            break;
+        }
+    }
 }
 
 bool Presenter::PresentWithLsfg(Frame* frame, u64 latency_id, const BbFramegen::Decision& decision) {

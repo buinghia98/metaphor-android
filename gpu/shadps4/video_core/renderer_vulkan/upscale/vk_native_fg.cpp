@@ -1,0 +1,884 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// PORT-PAD3 Native FG: see vk_native_fg.h. The passes' order, push constants and the splat key's layout follow
+// BananaNative's vka_fgmv.c (MIT, Copyright (c) 2026 seedds, Swap2-Native contributors, EddizEge).
+#include "video_core/renderer_vulkan/upscale/vk_native_fg.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <vk_mem_alloc.h>
+
+#include "bbport_live.h"
+#include "video_core/host_shaders/nfg_atom_comp.h"
+#include "video_core/host_shaders/nfg_compose_comp.h"
+#include "video_core/host_shaders/nfg_fill_comp.h"
+#include "video_core/host_shaders/nfg_op_comp.h"
+#include "video_core/host_shaders/nfg_resolve_comp.h"
+#include "video_core/host_shaders/nfg_snap_comp.h"
+#include "video_core/host_shaders/nfg_splat_comp.h"
+#include "video_core/host_shaders/nfg_static_comp.h"
+#include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_platform.h"
+#include "video_core/renderer_vulkan/vk_runtime.h"
+#include "video_core/renderer_vulkan/vk_scene_resolution.h"
+#include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/texture_cache/texture_cache.h"
+
+namespace Vulkan {
+
+namespace {
+
+std::atomic<bool> feeding{false}, generating{false};
+std::atomic<int> view_now{0};
+
+/// The passes that lay effects or the anti-aliased scene over the picture: the interface comes after the last.
+constexpr u64 CompositePixel = 0xc828354e, SmaaBlendPixel = 0xacd4a402;
+/// The game's brightness: the finished picture, interface included, to 8 bits.
+constexpr u64 BrightnessPixel = 0xd4705726;
+constexpr u32 GameWidth = 1920, GameHeight = 1080;
+
+enum Rule : int { Static = 1, StaticDepth = 2, BothFar = 4, BothU = 8, OneSpill = 16, Soft = 32 };
+constexpr int DefaultRules = Static | StaticDepth | BothFar | BothU | Soft;
+/// graphics.state native_fg_view. 1 to 5 are the resolve shader's own.
+enum View : int { Sides = 1, Vectors = 2, Edges = 3, NoInterface = 4, Layer = 5, OnlyGenerated = 7, RepeatReal = 8 };
+
+int EnvInt(const char* name, int fallback) {
+    const char* value = std::getenv(name);
+    return value && *value ? std::atoi(value) : fallback;
+}
+
+int Choice(const std::atomic<int>& live, int started) {
+    const int now = live.load(std::memory_order_relaxed);
+    return now < 0 ? started : now;
+}
+
+enum Why : u32 {
+    Made, Paused, NoScene, NoVectors, NoLast, Cut, Gap, NoPicture, PictureChanged, BadFormat, WhyCount
+};
+constexpr std::array<const char*, WhyCount> WhyName{
+    "generated", "paused by the pacer", "no scene", "no vectors", "no last frame", "cut", "gap",
+    "no picture without interface", "picture changed", "format"};
+
+// Push constants, as the shaders declare them.
+struct OpPush { s32 iw, ih; float thr, zmin; u32 flags; };
+struct SplatPush { s32 iw, ih; float t, mvx, mvy; u32 cshift; s32 coff, cmax; u32 ishift, imask; };
+struct FillPush { s32 iw, ih, iters; u32 flags, imask; };
+struct StaticPush { s32 W, H, iw, ih, hw, hh; float t, mvx, mvy, ratio, kx, ky, sx, sy; u32 flags; };
+struct ResolvePush { s32 W, H, iw, ih; float t, mvx, mvy, ratio, tol, feather, ew, eh; u32 flags; };
+struct SnapPush { s32 W, H; float c; };
+struct ComposePush { s32 W, H; float c; u32 flags, off; };
+static_assert(sizeof(OpPush) == 20 && sizeof(SplatPush) == 40 && sizeof(FillPush) == 20 &&
+              sizeof(StaticPush) == 60 && sizeof(ResolvePush) == 52 && sizeof(ComposePush) == 20);
+
+void Barrier(vk::CommandBuffer cmd) {
+    const vk::MemoryBarrier2 barrier{
+        .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+    };
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
+}
+
+enum class Kind { Sampled, Linear, Storage, Buffer };
+struct Bind {
+    Kind kind;
+    vk::ImageView view{};
+    vk::Buffer buffer{};
+};
+
+} // namespace
+
+struct NativeFg::Impl {
+    static constexpr u32 StatSlices = 8, StatWords = 8;
+    static constexpr u32 TimeSlices = 8, TimeMarks = 8;
+    using Clock = std::chrono::steady_clock;
+
+    const Instance& instance;
+    Scheduler& scheduler;
+    VideoCore::TextureCache& texture_cache;
+    Runtime& runtime;
+    SceneTargets& scene_targets;
+    vk::Device device;
+
+    struct Pass {
+        vk::UniqueDescriptorSetLayout set_layout;
+        vk::UniquePipelineLayout layout;
+        vk::UniquePipeline pipeline;
+    };
+    struct Picture {
+        VideoCore::UniqueImage image;
+        vk::UniqueImageView view;
+    };
+    struct HostBuffer {
+        VkBuffer buffer{};
+        VmaAllocation allocation{};
+        u32* words{};
+    };
+    /// What is kept of one frame; `*_of`: which frame's it is (0: none).
+    struct Slot {
+        Picture z, dz, v, e, df; ///< render size: depth, dilated depth and vectors, edge distance, dither region
+        Picture pre;             ///< display size: the frame without interface
+        u64 scene_of = 0, pre_of = 0, whole_of = 0, no_vectors_of = 0;
+        float curve = 0.0f; ///< `pre` was made with it
+        bool cut = true;
+    };
+
+    Pass op, splat, fill, statics, resolve, snap, compose, atom;
+    vk::UniqueSampler nearest, linear;
+    std::array<Slot, 2> slots;
+    Picture key, pick;          ///< render size
+    Picture layer, gen, s1, sw; ///< display size, the static weights a quarter of it a side
+    Picture unused;
+    HostBuffer stats;
+    std::vector<vk::Image> fresh; ///< made and still to be brought to General
+    u32 width = 0, height = 0, out_width = 0, out_height = 0;
+    bool ready = false, failed = false;
+    u64 bytes = 0;
+
+    u64 frame = 2; ///< the frame being collected
+    Clock::time_point last_frame{};
+
+    // The picture the interface is drawn into, this frame.
+    VideoCore::ImageId picture{};
+    u64 picture_uid = 0;
+    bool finished = false, dirty = false;
+    bool missed = false; ///< an interface draw came whose picture could not be taken
+    float curve = 1.0f / 2.2f; ///< until it is measured
+
+    std::array<u64, StatSlices> stat_tick{};
+    u32 stat_next = 0;
+    double cover_sum = 0.0, cover_max = 0.0, curve_off = 0.0;
+    u32 cover_count = 0;
+
+    vk::UniqueQueryPool times;
+    double period_ms = 0.0;
+    u64 times_of = 0;
+    u32 time_slice = 0;
+    std::array<u64, TimeSlices> time_tick{};
+    std::array<u32, TimeSlices> time_mask{};
+    std::array<double, TimeMarks> time_sum{};
+    std::array<u32, TimeMarks> time_count{};
+
+    std::array<u32, WhyCount> counts{};
+    Clock::time_point told{};
+    u32 order_told = 0;
+    std::vector<std::string> order;
+
+    const int rules_started = EnvInt("BB_NATIVE_FG_RULES", DefaultRules);
+    const int view_started = EnvInt("BB_NATIVE_FG_VIEW", 0);
+    const int interface_started = EnvInt("BB_NATIVE_FG_UI", 1);
+    const bool log_order = EnvInt("BB_NATIVE_FG_LOG", 0) != 0;
+    const bool timed = EnvInt("BB_NATIVE_FG_TIMES", 0) != 0;
+
+    Impl(const Instance& instance_, Scheduler& scheduler_, VideoCore::TextureCache& texture_cache_,
+         Runtime& runtime_, SceneTargets& scene_targets_)
+        : instance{instance_}, scheduler{scheduler_}, texture_cache{texture_cache_}, runtime{runtime_},
+          scene_targets{scene_targets_}, device{instance_.GetDevice()} {}
+
+    ~Impl() {
+        if (stats.buffer) {
+            scheduler.Finish();
+            vmaDestroyBuffer(instance.GetAllocator(), stats.buffer, stats.allocation);
+        }
+    }
+
+    // ---- objects ---------------------------------------------------------------------------------
+
+    static vk::DescriptorType Type(Kind kind) {
+        return kind == Kind::Storage  ? vk::DescriptorType::eStorageImage
+               : kind == Kind::Buffer ? vk::DescriptorType::eStorageBuffer
+                                      : vk::DescriptorType::eCombinedImageSampler;
+    }
+
+    template <class Code>
+    Pass MakePass(const Code& code, std::initializer_list<Kind> kinds, u32 push_size) {
+        Pass pass;
+        std::array<vk::DescriptorSetLayoutBinding, 16> bindings{};
+        u32 n = 0;
+        for (const auto kind : kinds) {
+            bindings[n] = {.binding = n,
+                           .descriptorType = Type(kind),
+                           .descriptorCount = 1,
+                           .stageFlags = vk::ShaderStageFlagBits::eCompute};
+            ++n;
+        }
+        pass.set_layout = Check(device.createDescriptorSetLayoutUnique({
+            .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
+            .bindingCount = n,
+            .pBindings = bindings.data(),
+        }));
+        const vk::PushConstantRange push{vk::ShaderStageFlagBits::eCompute, 0, push_size};
+        pass.layout = Check(device.createPipelineLayoutUnique({
+            .setLayoutCount = 1,
+            .pSetLayouts = &*pass.set_layout,
+            .pushConstantRangeCount = push_size ? 1u : 0u,
+            .pPushConstantRanges = push_size ? &push : nullptr,
+        }));
+        const auto module = CompileSPV(code, device);
+        pass.pipeline = CreateComputePipeline(device, module, *pass.layout);
+        device.destroyShaderModule(module);
+        return pass;
+    }
+
+    void Make(Picture& p, vk::Format format, u32 w, u32 h) {
+        p.view.reset();
+        p.image = VideoCore::UniqueImage(device, instance.GetAllocator());
+        p.image.Create(vk::ImageCreateInfo{
+            .imageType = vk::ImageType::e2D,
+            .format = format,
+            .extent = {w, h, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
+                     vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst,
+            .initialLayout = vk::ImageLayout::eUndefined,
+        });
+        p.view = Check(device.createImageViewUnique({
+            .image = vk::Image(p.image),
+            .viewType = vk::ImageViewType::e2D,
+            .format = format,
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        }));
+        bytes += device.getImageMemoryRequirements(vk::Image(p.image)).size;
+        fresh.push_back(vk::Image(p.image));
+    }
+
+    /// The new pictures to General.
+    void Settle() {
+        std::vector<vk::ImageMemoryBarrier2> barriers;
+        for (const vk::Image image : fresh) {
+            barriers.push_back({.dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                .dstAccessMask = vk::AccessFlagBits2::eMemoryRead |
+                                                 vk::AccessFlagBits2::eMemoryWrite,
+                                .oldLayout = vk::ImageLayout::eUndefined,
+                                .newLayout = vk::ImageLayout::eGeneral,
+                                .image = image,
+                                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}});
+        }
+        fresh.clear();
+        scheduler.CommandBuffer().pipelineBarrier2(
+            {.imageMemoryBarrierCount = u32(barriers.size()), .pImageMemoryBarriers = barriers.data()});
+    }
+
+    /// Once: pipelines, samplers, the statistics, and whether 32-bit image atomics work. Outside a render pass.
+    bool Start() {
+        if (ready || failed) return ready;
+        const auto sampler = [&](vk::Filter filter) {
+            return Check(device.createSamplerUnique({
+                .magFilter = filter,
+                .minFilter = filter,
+                .mipmapMode = vk::SamplerMipmapMode::eNearest,
+                .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+                .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+                .addressModeW = vk::SamplerAddressMode::eClampToEdge,
+            }));
+        };
+        nearest = sampler(vk::Filter::eNearest);
+        linear = sampler(vk::Filter::eLinear);
+        constexpr Kind D = Kind::Sampled, L = Kind::Linear, I = Kind::Storage, B = Kind::Buffer;
+        op = MakePass(NFG_OP_COMP, {D, D, I, I, I, I, I}, sizeof(OpPush));
+        splat = MakePass(NFG_SPLAT_COMP, {I, I, I, I}, sizeof(SplatPush));
+        fill = MakePass(NFG_FILL_COMP, {I, I, I, I, I}, sizeof(FillPush));
+        statics = MakePass(NFG_STATIC_COMP, {L, L, I, I, I, I, I, I, I}, sizeof(StaticPush));
+        resolve = MakePass(NFG_RESOLVE_COMP, {L, L, I, I, I, L, L, I, I, B, L, I, B, I, I, I},
+                           sizeof(ResolvePush));
+        snap = MakePass(NFG_SNAP_COMP, {D, I}, sizeof(SnapPush));
+        compose = MakePass(NFG_COMPOSE_COMP, {D, D, I, I, B}, sizeof(ComposePush));
+        atom = MakePass(NFG_ATOM_COMP, {I}, 0);
+        // The statistics, and at the end the atomics test's 64x64 words.
+        const VkBufferCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size = (StatSlices * StatWords + 4096) * sizeof(u32),
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        };
+        const VmaAllocationCreateInfo how{
+            .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+            .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+        };
+        VmaAllocationInfo made{};
+        if (vmaCreateBuffer(instance.GetAllocator(), &info, &how, &stats.buffer, &stats.allocation, &made) !=
+            VK_SUCCESS) {
+            failed = true;
+            std::printf("Native FG: off: no memory for its statistics\n");
+            return false;
+        }
+        stats.words = static_cast<u32*>(made.pMappedData);
+        std::memset(stats.words, 0, info.size);
+        Make(unused, vk::Format::eR8G8B8A8Unorm, 1, 1);
+        if (timed && instance.IsHostQueryResetSupported()) {
+            times = Check(device.createQueryPoolUnique(
+                {.queryType = vk::QueryType::eTimestamp, .queryCount = TimeSlices * TimeMarks}));
+            period_ms = instance.GetPhysicalDevice().getProperties().limits.timestampPeriod * 1e-6;
+        }
+        if (!AtomicsWork()) {
+            failed = true;
+            std::printf("Native FG: off: the driver's 32-bit image atomics gave a wrong result\n");
+            std::fflush(stdout);
+            return false;
+        }
+        ready = true;
+        std::printf("Native FG: ready (image atomics tested; rules %d, interface apart %d, times %d)\n",
+                    rules_started, interface_started, int(bool(times)));
+        std::fflush(stdout);
+        return true;
+    }
+
+    /// atom.comp: 32768 atomic maxima on a 64x64 picture against the same ones made here.
+    bool AtomicsWork() {
+        const auto hash = [](u32 n) {
+            n ^= n >> 16;
+            n *= 0x7feb352du;
+            n ^= n >> 15;
+            n *= 0x846ca68bu;
+            n ^= n >> 16;
+            return n;
+        };
+        std::array<u32, 4096> want{};
+        for (u32 n = 0; n < 32768; ++n) {
+            u32& at = want[hash(n) & 4095u];
+            at = std::max(at, hash(n ^ 0x9e3779b9u) | 1u);
+        }
+        Picture test;
+        Make(test, vk::Format::eR32Uint, 64, 64);
+        Settle();
+        const auto cmd = scheduler.CommandBuffer();
+        Clear(cmd, test);
+        Barrier(cmd);
+        Dispatch(cmd, atom, {{Kind::Storage, *test.view}}, nullptr, 0, 128, 1);
+        Barrier(cmd);
+        const vk::BufferImageCopy region{
+            .bufferOffset = StatSlices * StatWords * sizeof(u32),
+            .imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+            .imageExtent = {64, 64, 1},
+        };
+        cmd.copyImageToBuffer(vk::Image(test.image), vk::ImageLayout::eGeneral, vk::Buffer{stats.buffer}, region);
+        ToHost(cmd, vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite);
+        scheduler.Finish();
+        vmaInvalidateAllocation(instance.GetAllocator(), stats.allocation, 0, VK_WHOLE_SIZE);
+        return std::memcmp(stats.words + StatSlices * StatWords, want.data(), sizeof(want)) == 0;
+    }
+
+    static void ToHost(vk::CommandBuffer cmd, vk::PipelineStageFlags2 stage, vk::AccessFlags2 access) {
+        const vk::MemoryBarrier2 to_host{.srcStageMask = stage,
+                                         .srcAccessMask = access,
+                                         .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                         .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+    }
+
+    static void Clear(vk::CommandBuffer cmd, const Picture& p) {
+        const vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+        cmd.clearColorImage(vk::Image(p.image), vk::ImageLayout::eGeneral, vk::ClearColorValue{}, range);
+    }
+
+    /// The pictures of the render size. A new size is rare: it waits for the GPU.
+    void EnsureRender(u32 w, u32 h) {
+        if (w == width && h == height) return;
+        scheduler.Finish();
+        width = w;
+        height = h;
+        bytes = 0;
+        for (auto& s : slots) {
+            Make(s.z, vk::Format::eR32Sfloat, w, h);
+            Make(s.dz, vk::Format::eR32Sfloat, w, h);
+            Make(s.v, vk::Format::eR16G16Sfloat, w, h);
+            Make(s.e, vk::Format::eR8Unorm, w, h);
+            Make(s.df, vk::Format::eR8Uint, w, h);
+            s.scene_of = s.whole_of = 0;
+        }
+        Make(key, vk::Format::eR32Uint, w, h);
+        Make(pick, vk::Format::eR32G32Uint, w, h);
+        Settle();
+        std::printf("Native FG: scene %ux%u, %.0f MB\n", w, h, double(bytes) / 1048576.0);
+    }
+
+    void EnsureDisplay(u32 w, u32 h) {
+        if (w == out_width && h == out_height) return;
+        scheduler.Finish();
+        out_width = w;
+        out_height = h;
+        bytes = 0;
+        for (auto& s : slots) {
+            Make(s.pre, vk::Format::eR8G8B8A8Unorm, w, h);
+            s.pre_of = s.whole_of = 0;
+        }
+        Make(layer, vk::Format::eR8G8B8A8Unorm, w, h);
+        Make(gen, vk::Format::eR8G8B8A8Unorm, w, h);
+        Make(s1, vk::Format::eR32Sfloat, (w + 3) / 4, (h + 3) / 4);
+        Make(sw, vk::Format::eR8Unorm, (w + 3) / 4, (h + 3) / 4);
+        Settle();
+        std::printf("Native FG: display %ux%u, %.0f MB\n", w, h, double(bytes) / 1048576.0);
+    }
+
+    // ---- recording -------------------------------------------------------------------------------
+
+    void Dispatch(vk::CommandBuffer cmd, const Pass& pass, std::initializer_list<Bind> binds, const void* push,
+                  u32 push_size, u32 x, u32 y) const {
+        std::array<vk::DescriptorImageInfo, 16> images{};
+        std::array<vk::DescriptorBufferInfo, 16> buffers{};
+        std::array<vk::WriteDescriptorSet, 16> writes{};
+        u32 i = 0;
+        for (const auto& bind : binds) {
+            writes[i] = {.dstBinding = i, .descriptorCount = 1, .descriptorType = Type(bind.kind)};
+            if (bind.kind == Kind::Buffer) {
+                buffers[i] = vk::DescriptorBufferInfo{bind.buffer, 0, VK_WHOLE_SIZE};
+                writes[i].pBufferInfo = &buffers[i];
+            } else {
+                images[i] = {.sampler = bind.kind == Kind::Linear    ? *linear
+                                        : bind.kind == Kind::Sampled ? *nearest
+                                                                     : vk::Sampler{},
+                             .imageView = bind.view,
+                             .imageLayout = vk::ImageLayout::eGeneral};
+                writes[i].pImageInfo = &images[i];
+            }
+            ++i;
+        }
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *pass.pipeline);
+        cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *pass.layout, 0, i, writes.data());
+        if (push_size) {
+            cmd.pushConstants(*pass.layout, vk::ShaderStageFlagBits::eCompute, 0, push_size, push);
+        }
+        cmd.dispatch(x, y, 1);
+    }
+
+    /// BB_NATIVE_FG_TIMES=1. Marks: 0-1 the scene's pass, 2-3 the picture without interface, 4-5 the interface
+    /// apart, 5-6 generated, 6-7 copied. Every one follows a barrier.
+    void Mark(vk::CommandBuffer cmd, u32 slice, u32 mark) const {
+        if (times) {
+            cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, *times, slice * TimeMarks + mark);
+        }
+    }
+    void Marked(std::initializer_list<u32> marks) {
+        for (const u32 m : marks) time_mask[time_slice] |= 1u << m;
+    }
+    /// The first step of a frame: takes the times of the slice it will use (eight frames old) and frees it.
+    void OpenTimes() {
+        if (!times || times_of == frame) return;
+        times_of = frame;
+        time_slice = u32(frame % TimeSlices);
+        const u32 mask = std::exchange(time_mask[time_slice], 0);
+        if (mask) {
+            scheduler.Wait(time_tick[time_slice]); // (long done; a slice in use must not be reset)
+            std::array<u64, TimeMarks * 2> data{};
+            (void)device.getQueryPoolResults(*times, time_slice * TimeMarks, TimeMarks, sizeof(data), data.data(),
+                                             2 * sizeof(u64),
+                                             vk::QueryResultFlagBits::e64 |
+                                                 vk::QueryResultFlagBits::eWithAvailability);
+            for (const auto [from, to] : {std::pair{0u, 1u}, {2u, 3u}, {4u, 5u}, {5u, 6u}, {6u, 7u}}) {
+                if ((mask >> to & 1) && (mask >> from & 1) && data[2 * to + 1] && data[2 * from + 1]) {
+                    time_sum[to] += double(data[2 * to] - data[2 * from]) * period_ms;
+                    ++time_count[to];
+                }
+            }
+        }
+        device.resetQueryPool(*times, time_slice * TimeMarks, TimeMarks);
+    }
+
+    [[nodiscard]] Slot& Now() {
+        return slots[frame & 1];
+    }
+    [[nodiscard]] Slot& Last() {
+        return slots[~frame & 1];
+    }
+
+    // ---- the steps -------------------------------------------------------------------------------
+
+    void OnScene(const SceneInputs& in) {
+        if (Now().scene_of == frame) return; // (one scene a frame)
+        if (!in.motion) {
+            Now().no_vectors_of = frame;
+            return;
+        }
+        // Below 2^23 texels: the splat key holds the texel's index.
+        if (!in.width || !in.height || u64(in.width) * in.height > (1u << 23)) return;
+        scheduler.EndRendering();
+        if (!Start()) return;
+        OpenTimes();
+        EnsureRender(in.width, in.height);
+        Slot& s = Now();
+        s.cut = in.cut;
+        s.scene_of = frame;
+        const OpPush push{s32(width), s32(height), 1.15f, 1e-4f, 1u | 2u | (in.reversed ? 0u : 4u)};
+        const auto cmd = scheduler.CommandBuffer();
+        Barrier(cmd);
+        Mark(cmd, time_slice, 0);
+        Dispatch(cmd, op,
+                 {{Kind::Sampled, in.depth}, {Kind::Sampled, in.motion}, {Kind::Storage, *s.z.view},
+                  {Kind::Storage, *s.dz.view}, {Kind::Storage, *s.v.view}, {Kind::Storage, *s.e.view},
+                  {Kind::Storage, *s.df.view}},
+                 &push, sizeof(push), (width + 15) / 16, (height + 15) / 16);
+        Barrier(cmd);
+        Mark(cmd, time_slice, 1);
+        Marked({0, 1});
+    }
+
+    struct Source {
+        vk::ImageView view{};
+        u32 width = 0, height = 0;
+    };
+    /// The game's picture as it is now, for a compute pass: the reduced one when the output is below 1080p.
+    Source ReadPicture(VideoCore::ImageId id) {
+        auto& image = texture_cache.GetImage(id);
+        VideoCore::ImageViewInfo info;
+        info.format = image.info.pixel_format;
+        if (scene_targets.ProxyCurrent(image)) {
+            const auto size = scene_targets.ProxySize(image);
+            return {scene_targets.Read(id, info).view, size.width, size.height};
+        }
+        const vk::ImageView view = *image.FindView(info).image_view;
+        runtime.Transit(&image, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
+                        vk::AccessFlagBits2::eShaderRead);
+        runtime.FlushBarriers();
+        return {view, image.info.size.width, image.info.size.height};
+    }
+
+    void NoteOrder(const Scene::Draw& draw, VideoCore::ImageId color, bool interface) {
+        char line[128];
+        std::snprintf(line, sizeof(line), "vs %08llx ps %08llx target %u format %u %ux%u%s%s",
+                      (unsigned long long)draw.vs_hash, (unsigned long long)draw.ps_hash, color.index,
+                      draw.color_format, draw.width, draw.height, draw.depth_id ? " depth" : "",
+                      interface ? " 2D" : "");
+        if (order.empty() || order.back() != line) order.emplace_back(line);
+    }
+
+    void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface) {
+        if (!after_scene || !color) return;
+        if (finished) {
+            // Something is drawn into the picture after the brightness pass read it: not this frame's any more.
+            dirty |= color == picture;
+            return;
+        }
+        if (log_order && order_told < 3) NoteOrder(draw, color, interface);
+        if (draw.ps_hash == BrightnessPixel) {
+            finished = true;
+            return;
+        }
+        if (Choice(BbLive::native_fg_ui, interface_started) == 0) return;
+        if (!ready || out_width == 0) {
+            missed |= interface;
+            return;
+        }
+        if (draw.color_format != u32(vk::Format::eR16G16B16A16Sfloat) || draw.width != GameWidth ||
+            draw.height != GameHeight) {
+            missed |= interface;
+            return;
+        }
+        Slot& s = Now();
+        if (draw.ps_hash == CompositePixel || draw.ps_hash == SmaaBlendPixel) {
+            s.pre_of = 0; // what was taken before is not the whole scene
+            missed = false;
+            return;
+        }
+        if (!interface || s.pre_of == frame) return;
+        missed = true;
+        if (s.scene_of != frame) return;
+        scheduler.EndRendering();
+        OpenTimes();
+        const Source from = ReadPicture(color);
+        if (from.width != out_width || from.height != out_height) {
+            static bool said = false;
+            if (!std::exchange(said, true)) {
+                std::printf("Native FG: the game's picture is %ux%u, the frame %ux%u: the interface cannot be "
+                            "told apart\n",
+                            from.width, from.height, out_width, out_height);
+            }
+            return;
+        }
+        missed = false;
+        picture = color;
+        picture_uid = texture_cache.GetImage(color).image_uid;
+        s.pre_of = frame;
+        s.curve = curve;
+        const SnapPush push{s32(out_width), s32(out_height), s.curve};
+        const bool mark = (time_mask[time_slice] & 4u) == 0; // (taken again after a composite: timed once)
+        if (mark) Marked({2, 3});
+        scheduler.Record([this, view = from.view, to = *s.pre.view, push, slice = time_slice, mark,
+                          x = (out_width + 15) / 16, y = (out_height + 15) / 16](vk::CommandBuffer cmd) {
+            Barrier(cmd);
+            if (mark) Mark(cmd, slice, 2);
+            Dispatch(cmd, snap, {{Kind::Sampled, view}, {Kind::Storage, to}}, &push, sizeof(push), x, y);
+            Barrier(cmd);
+            if (mark) Mark(cmd, slice, 3);
+        });
+    }
+
+    bool Generate(vk::Image real, vk::ImageView real_view, vk::Format format, u32 w, u32 h, vk::Image to,
+                  bool& recorded) {
+        const auto now = Clock::now();
+        const bool gap = now - last_frame > std::chrono::milliseconds(100);
+        last_frame = now;
+        const Why why = Step(real, real_view, format, w, h, to, gap, recorded);
+        ++counts[why];
+        time_tick[time_slice] = scheduler.CurrentTick();
+        Tell(now);
+        if (!order.empty() && ++order_told <= 3) {
+            std::printf("Native FG: draws after the scene, frame %llu:\n", (unsigned long long)frame);
+            for (const auto& line : order) std::printf("  %s\n", line.c_str());
+        }
+        order.clear();
+        ++frame;
+        finished = dirty = missed = false;
+        picture = {};
+        return why == Made;
+    }
+
+    Why Step(vk::Image real, vk::ImageView real_view, vk::Format format, u32 w, u32 h, vk::Image to, bool gap,
+             bool& recorded) {
+        if (!feeding.load(std::memory_order_relaxed)) return Paused;
+        if (format != vk::Format::eR8G8B8A8Unorm) return BadFormat;
+        Slot &c = Now(), &a = Last();
+        if (c.no_vectors_of == frame) return NoVectors;
+        if (c.scene_of != frame || !ready) return NoScene;
+        if (w != out_width || h != out_height) {
+            scheduler.EndRendering();
+            EnsureDisplay(w, h); // (this frame has no picture without interface yet)
+        }
+        bool apart = Choice(BbLive::native_fg_ui, interface_started) != 0;
+        if (apart && c.pre_of != frame && finished && !missed) {
+            apart = false; // nothing of an interface was drawn: the frame is the picture
+        } else if (apart) {
+            if (dirty) return PictureChanged;
+            if (c.pre_of != frame || !picture || texture_cache.GetImage(picture).image_uid != picture_uid) {
+                return NoPicture;
+            }
+        }
+        Compose(real_view, apart);
+        c.whole_of = frame;
+        recorded = true;
+        if (a.scene_of != frame - 1 || a.whole_of != frame - 1) return NoLast;
+        if (c.cut) return Cut;
+        if (gap) return Gap;
+        if (!generating.load(std::memory_order_relaxed)) return Paused;
+        Between(real, to);
+        return Made;
+    }
+
+    void Compose(vk::ImageView real, bool apart) {
+        const Slot& s = Now();
+        OpenTimes();
+        ReadStats();
+        const u32 slice = std::exchange(stat_next, (stat_next + 1) % StatSlices);
+        stat_tick[slice] = scheduler.CurrentTick();
+        std::memset(stats.words + slice * StatWords, 0, StatWords * sizeof(u32));
+        vmaFlushAllocation(instance.GetAllocator(), stats.allocation, slice * StatWords * sizeof(u32),
+                           StatWords * sizeof(u32));
+        scheduler.EndRendering();
+        const vk::ImageView with = apart ? ReadPicture(picture).view : *unused.view;
+        const ComposePush push{s32(out_width), s32(out_height), s.curve, apart ? 1u : 0u, slice * StatWords};
+        Marked({4, 5});
+        scheduler.Record([this, real, with, pre = *s.pre.view, push, mark = time_slice,
+                          x = (out_width + 15) / 16, y = (out_height + 15) / 16](vk::CommandBuffer cmd) {
+            Barrier(cmd);
+            Mark(cmd, mark, 4);
+            Dispatch(cmd, compose,
+                     {{Kind::Sampled, real}, {Kind::Sampled, with}, {Kind::Storage, pre},
+                      {Kind::Storage, *layer.view}, {Kind::Buffer, {}, vk::Buffer{stats.buffer}}},
+                     &push, sizeof(push), x, y);
+            Barrier(cmd);
+            ToHost(cmd, vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite);
+            Mark(cmd, mark, 5);
+        });
+    }
+
+    void Between(vk::Image real, vk::Image to) {
+        const u32 now = u32(frame & 1);
+        const int rules = Choice(BbLive::native_fg_rules, rules_started);
+        const int view = Choice(BbLive::native_fg_view, view_started);
+        view_now.store(view, std::memory_order_relaxed);
+        Marked({6, 7});
+        scheduler.Record([this, now, rules, view, real, to, mark = time_slice](vk::CommandBuffer cmd) {
+            const Slot &a = slots[now ^ 1], &c = slots[now];
+            const float t = 0.5f, ratio = 1.05f;
+            const s32 iw = s32(width), ih = s32(height), W = s32(out_width), H = s32(out_height);
+            const u32 rx = (width + 15) / 16, ry = (height + 15) / 16;
+            const bool repeat = view == RepeatReal, statics_on = !repeat && (rules & Static);
+            if (!repeat) {
+                // The splat key: the depth's code above, the texel's index below (vka_fgmv.c key_lay).
+                u32 index_bits = 20;
+                while (index_bits < 23 && ((width * height - 1) >> index_bits)) ++index_bits;
+                const u32 depth_bits = 32 - index_bits, coarser = 12 - depth_bits;
+                Clear(cmd, key);
+                Barrier(cmd);
+                const SplatPush sp{iw, ih, t, 1.0f, 1.0f, 16 + coarser, s32(12288u >> coarser),
+                                   s32((1u << depth_bits) - 1), index_bits, (1u << index_bits) - 1};
+                Dispatch(cmd, splat,
+                         {{Kind::Storage, *c.dz.view}, {Kind::Storage, *c.v.view}, {Kind::Storage, *key.view},
+                          {Kind::Storage, *c.df.view}},
+                         &sp, sizeof(sp), rx, ry);
+                Barrier(cmd);
+                const FillPush fp{iw, ih, 6, 1u, sp.imask};
+                Dispatch(cmd, fill,
+                         {{Kind::Storage, *key.view}, {Kind::Storage, *c.dz.view}, {Kind::Storage, *c.v.view},
+                          {Kind::Storage, *pick.view}, {Kind::Storage, *pick.view}},
+                         &fp, sizeof(fp), rx, ry);
+                Barrier(cmd);
+            }
+            if (statics_on) {
+                const s32 hw = (W + 3) / 4, hh = (H + 3) / 4;
+                StaticPush st{W, H, iw, ih, hw, hh, t, 1.0f, 1.0f, ratio, float(iw) / float(W),
+                              float(ih) / float(H), float(W) / float(iw), float(H) / float(ih),
+                              1u | 4u | (rules & StaticDepth ? 2u : 0u)};
+                const auto pass = [&](u32 x, u32 y) {
+                    Dispatch(cmd, statics,
+                             {{Kind::Linear, *a.pre.view}, {Kind::Linear, *c.pre.view},
+                              {Kind::Storage, *pick.view}, {Kind::Storage, *a.z.view},
+                              {Kind::Storage, *c.z.view}, {Kind::Storage, *a.dz.view},
+                              {Kind::Storage, *c.dz.view}, {Kind::Storage, *sw.view},
+                              {Kind::Storage, *s1.view}},
+                             &st, sizeof(st), x, y);
+                    Barrier(cmd);
+                };
+                pass(u32(hw + 13) / 14, u32(hh + 13) / 14);
+                st.flags |= 16u;
+                pass(u32(hw + 15) / 16, u32(hh + 15) / 16);
+            }
+            const u32 shown = view >= Sides && view <= Layer ? u32(view) : 0u;
+            const bool spill = (rules & BothU) && (rules & OneSpill);
+            const ResolvePush rp{W, H, iw, ih, t, 1.0f, 1.0f, ratio, 40.0f, 0.0f, 0.0f, 0.0f,
+                                 1u | (repeat ? 2u : 0u) | (rules & Soft ? 8u : 0u) | shown << 8 | 0x10000u |
+                                     (statics_on ? 0x20000u : 0u) | (rules & BothFar ? 0x40000u : 0u) |
+                                     0x100000u | (rules & BothU ? 0x400000u : 0u) | (spill ? 0x1800000u : 0u)};
+            const vk::Buffer words{stats.buffer}; // (bound, never read: the cut decision, the interface's flow)
+            Dispatch(cmd, resolve,
+                     {{Kind::Linear, *a.pre.view}, {Kind::Linear, *c.pre.view}, {Kind::Storage, *pick.view},
+                      {Kind::Storage, *a.z.view}, {Kind::Storage, *c.z.view}, {Kind::Linear, *a.e.view},
+                      {Kind::Linear, *c.e.view}, {Kind::Storage, *layer.view}, {Kind::Storage, *gen.view},
+                      {Kind::Buffer, {}, words}, {Kind::Linear, *sw.view}, {Kind::Storage, *unused.view},
+                      {Kind::Buffer, {}, words}, {Kind::Storage, *unused.view}, {Kind::Storage, *a.dz.view},
+                      {Kind::Storage, *c.dz.view}},
+                     &rp, sizeof(rp), u32(W + 15) / 16, u32(H + 15) / 16);
+            Barrier(cmd);
+            Mark(cmd, mark, 6);
+            // Into the presentation frame: it has no storage use, so a copy.
+            const vk::ImageMemoryBarrier2 take{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                .oldLayout = vk::ImageLayout::eUndefined,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = to,
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+            cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &take});
+            const vk::ImageSubresourceLayers whole{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+            const vk::ImageCopy region{
+                .srcSubresource = whole, .dstSubresource = whole, .extent = {out_width, out_height, 1}};
+            cmd.copyImage(vk::Image(gen.image), vk::ImageLayout::eGeneral, to, vk::ImageLayout::eGeneral, region);
+            if (view == OnlyGenerated) {
+                cmd.copyImage(vk::Image(gen.image), vk::ImageLayout::eGeneral, real, vk::ImageLayout::eGeneral,
+                              region);
+            }
+            Barrier(cmd);
+            Mark(cmd, mark, 7);
+        });
+    }
+
+    /// Compose's numbers of a frame the GPU has finished: the interface's share and the display curve.
+    void ReadStats() {
+        const u32 slice = stat_next; // the oldest: written over next
+        if (!stat_tick[slice]) return;
+        scheduler.Wait(stat_tick[slice]); // (eight frames old: done)
+        vmaInvalidateAllocation(instance.GetAllocator(), stats.allocation, slice * StatWords * sizeof(u32),
+                                StatWords * sizeof(u32));
+        const u32* st = stats.words + slice * StatWords;
+        const double cover = double(st[0]) / double(out_width) / double(out_height);
+        cover_sum += cover;
+        cover_max = std::max(cover_max, cover);
+        ++cover_count;
+        if (st[5] > 200 && st[3] > 0) {
+            const float measured = float(double(st[2]) / double(st[3]));
+            curve_off = double(st[4]) / 4.0 / st[5];
+            // The first measure, or the player changed the brightness; else one curve holds.
+            if (measured > 0.1f && measured < 2.0f && std::abs(measured - curve) > 0.004f) {
+                std::printf("Native FG: display curve %.4f (was %.4f, off by %.2f of 255)\n", double(measured),
+                            double(curve), curve_off);
+                curve = measured;
+            }
+        }
+        stat_tick[slice] = 0;
+    }
+
+    void Tell(Clock::time_point now) {
+        if (now - told < std::chrono::seconds(5)) return;
+        const double seconds = std::chrono::duration<double>(now - told).count();
+        if (std::exchange(told, now) != Clock::time_point{}) {
+            u32 all = 0;
+            for (const u32 n : counts) all += n;
+            std::printf("Native FG: %.1f s: %u real frames, %u generated", seconds, all, counts[Made]);
+            for (u32 i = 1; i < WhyCount; ++i) {
+                if (counts[i]) std::printf(", %u %s", counts[i], WhyName[i]);
+            }
+            if (cover_count) {
+                std::printf("; interface %.1f %% of the picture (most %.1f), curve %.3f off by %.2f",
+                            100.0 * cover_sum / cover_count, 100.0 * cover_max, double(curve), curve_off);
+            }
+            std::printf("\n");
+            if (times) {
+                const auto ms = [&](u32 m) { return time_count[m] ? time_sum[m] / time_count[m] : 0.0; };
+                std::printf("Native FG GPU ms: scene %.2f, picture %.2f, interface %.2f, generate %.2f, copy "
+                            "%.2f, sum %.2f\n",
+                            ms(1), ms(3), ms(5), ms(6), ms(7), ms(1) + ms(3) + ms(5) + ms(6) + ms(7));
+            }
+            std::fflush(stdout);
+        }
+        counts = {};
+        time_sum = {};
+        time_count = {};
+        cover_sum = cover_max = 0.0;
+        cover_count = 0;
+    }
+};
+
+bool NativeFg::Wanted() noexcept {
+    static const int started = EnvInt("BB_NATIVE_FG", 0);
+    return Choice(BbLive::native_fg, started) > 0;
+}
+
+u32 NativeFg::FramesCap() noexcept {
+    static const int cap = std::clamp(EnvInt("BB_NATIVE_FG_FRAMES", 3), 0, 8);
+    return u32(cap);
+}
+
+/// The view that ran for a frame is chosen once for all of its steps: Generate reads it, then the presenter.
+bool NativeFg::WritesReal() noexcept {
+    return view_now.load(std::memory_order_relaxed) == OnlyGenerated;
+}
+
+void NativeFg::Publish(bool feed, bool generate) noexcept {
+    feeding.store(feed, std::memory_order_relaxed);
+    generating.store(generate, std::memory_order_relaxed);
+}
+
+NativeFg::NativeFg(const Instance& instance, Scheduler& scheduler, VideoCore::TextureCache& texture_cache,
+                   Runtime& runtime, SceneTargets& scene_targets)
+    : impl{std::make_unique<Impl>(instance, scheduler, texture_cache, runtime, scene_targets)} {}
+
+NativeFg::~NativeFg() = default;
+
+void NativeFg::OnScene(const SceneInputs& in) {
+    if (Wanted() && feeding.load(std::memory_order_relaxed)) impl->OnScene(in);
+}
+
+void NativeFg::OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface) {
+    if (Wanted() && feeding.load(std::memory_order_relaxed)) impl->OnDraw(draw, color, after_scene, interface);
+}
+
+bool NativeFg::Generate(vk::Image real, vk::ImageView real_view, vk::Format format, u32 width, u32 height,
+                        vk::Image to, bool& recorded) {
+    return impl->Generate(real, real_view, format, width, height, to, recorded);
+}
+
+} // namespace Vulkan

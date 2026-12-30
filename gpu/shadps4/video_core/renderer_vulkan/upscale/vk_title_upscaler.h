@@ -32,8 +32,13 @@ class Runtime;
 class SceneTargets;
 
 class ObjectMotion;
+class NativeFg;
 class TitleUpscaler {
 public:
+    /// PORT-PAD3: takes each upscaled frame's depth and vectors (upscale/vk_native_fg.h).
+    void SetNativeFg(NativeFg* generator) noexcept {
+        native_fg = generator;
+    }
     /// The G-buffer's own motion vectors (BB_SCENE_OBJECT_MOTION=1); off: the camera's alone.
     void SetObjectMotion(ObjectMotion* motion) noexcept {
         object_motion = motion;
@@ -127,6 +132,7 @@ private:
     u32 jittered = 0, resets = 0, upscales = 0; ///< BB_SCENE_LOG's line
     u32 mask_pictures = 0;                      ///< mask pictures rewritten (same line)
     ObjectMotion* object_motion = nullptr;
+    NativeFg* native_fg = nullptr; ///< PORT-PAD3
     u64 motion_moving = 0, motion_drawn = 0; ///< last frame's draws with a history, and all
     s64 told_ns = 0;
     int mode = 0, preset = 0, view_mode = 0;
