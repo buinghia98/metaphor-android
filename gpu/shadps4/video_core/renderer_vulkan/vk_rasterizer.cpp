@@ -2150,13 +2150,13 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         push_data.motion_param = 0;
         // PORT-PAD3: the anchor is Bloodborne's: its bone palettes by their sizes, half a unit a frame in metres. In
         // another title those buffers are other things, and an object may go several units (centimetres) a frame:
-        // such a one lost its history. BB_OBJECT_MOTION_MATCH, bits: 1 with the anchor as before, 2 the
+        // such a one lost its history. BB_OBJECT_MOTION_MATCH, bits (0, as before, by default): 1 no anchor, 2 the
         // vertex buffers' addresses are left out of a draw's identity (its index buffer and its turn remain).
         static const int title_match = [] {
             const char* env = std::getenv("BB_OBJECT_MOTION_MATCH");
             return env ? std::atoi(env) : 0;
         }();
-        if (title_motion && !(title_match & 1)) anchor = {};
+        if (title_motion && (title_match & 1)) anchor = {};
         const u64 geometry = title_motion && (title_match & 2) ? 1 : motion_geometry;
         // A title: a draw moves by itself when the chip wrote its vertices (compute skinning) or
         // the matrix at s4 (local to world) is not last frame's.
