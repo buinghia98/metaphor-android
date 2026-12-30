@@ -84,6 +84,16 @@ std::vector<int> Threads() {
     return out;
 }
 
+void Loop();
+/// bb:Place, once (State::lock held).
+void StartLoop() {
+    static bool started = false;
+    if (!started) {
+        started = true;
+        std::thread(Loop).detach();
+    }
+}
+
 /// The mode or the allowed cores changed (State::lock held).
 void Changed() {
     State& s = S();
@@ -91,6 +101,7 @@ void Changed() {
     p.Choose();
     if (!s.drawing || !(p.groups.Three() || p.groups.Two())) return;
     p.All();
+    if (p.mode != Mode::Off) StartLoop(); // PORT-PAD3: on a chip with two kinds of cores not before it is asked for
     holding.store(p.mode != Mode::Off, std::memory_order_release);
     if (p.mode == Mode::Off) {
         std::printf("Placement: off, every thread on cores %s\n", Text(p.allowed).c_str());
@@ -177,7 +188,8 @@ void Init() {
             bool known = !clocks.empty();
             for (const auto c : clocks) known = known && c != 0;
             std::printf("Placement: off, %s\n",
-                        known ? "this chip has no small, middle and fast cores" : "the cores' top clocks cannot be read");
+                        known && s.started == Mode::TwoTier ? "cpu_place=two_tier is for chips without small cores"
+                        : known ? "this chip has no small, middle and fast cores" : "the cores' top clocks cannot be read");
             s.started = Mode::Off;
         }
         p.mode = s.started;
@@ -202,7 +214,7 @@ void NoteThreadName(const char* name) {
         s.drawing = true;
         if (p.groups.Three() || p.groups.Two()) {
             if (p.mode != Mode::Off) Changed();
-            std::thread(Loop).detach();
+            if (p.groups.Three()) StartLoop();
         }
     } else if (s.drawing && p.mode != Mode::Off) {
         p.One(tid, name);
@@ -227,7 +239,10 @@ bool SetMode(const std::string& name) {
     std::scoped_lock lk{s.lock};
     if (mode > 0 && !Fits(Mode(mode), s.placement.groups)) return false;
     if (!s.placement.groups.Three() && !s.placement.groups.Two()) return true;
-    s.placement.mode = name.empty() ? s.started : Mode(mode);
+    const Mode next = name.empty() ? s.started : Mode(mode);
+    // PORT-PAD3: nothing was placed on such a chip and nothing is to be: its threads are left alone.
+    if (s.placement.groups.Two() && next == Mode::Off && s.placement.mode == Mode::Off) return true;
+    s.placement.mode = next;
     Changed();
     return true;
 }
