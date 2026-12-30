@@ -89,16 +89,16 @@ void Changed() {
     State& s = S();
     Placement& p = s.placement;
     p.Choose();
-    if (!s.drawing || !p.groups.Three()) return;
+    if (!s.drawing || !(p.groups.Three() || p.groups.Two())) return;
     p.All();
     holding.store(p.mode != Mode::Off, std::memory_order_release);
     if (p.mode == Mode::Off) {
         std::printf("Placement: off, every thread on cores %s\n", Text(p.allowed).c_str());
     } else {
         const auto cores = [&](Role r) { return Text(p.wanted[r].load(std::memory_order_relaxed)); };
-        std::printf("Placement: drawing on cores %s; game, commands and recording %s; job workers %s; draw preparation %s; "
+        std::printf("Placement: drawing on cores %s; the game's thread %s; commands and recording %s; job workers %s; draw preparation %s; "
                     "sound, files, showing %s; the others %s (%zu threads)\n",
-                    cores(Draw).c_str(), cores(Game).c_str(), cores(Job).c_str(), cores(Prepare).c_str(),
+                    cores(Draw).c_str(), cores(Main).c_str(), cores(Game).c_str(), cores(Job).c_str(), cores(Prepare).c_str(),
                     cores(Light).c_str(), cores(Other).c_str(), p.placed.size());
     }
     s.wake.notify_all();
@@ -170,7 +170,10 @@ void Init() {
         };
         p.own_draw = set("BB_DRAWREC_CPUS");
         p.own_comm = set("BB_GPUCOMM_CPUS");
-        if (!p.groups.Three()) {
+        if (p.groups.Two() && s.started != Mode::TwoTier) { // PORT-PAD3
+            std::printf("Placement: off, this chip has middle and fast cores only (cpu_place=two_tier is for it)\n");
+            s.started = Mode::Off;
+        } else if (!Fits(s.started, p.groups) && s.started != Mode::Off) {
             bool known = !clocks.empty();
             for (const auto c : clocks) known = known && c != 0;
             std::printf("Placement: off, %s\n",
@@ -197,7 +200,7 @@ void NoteThreadName(const char* name) {
     my_role = p.RoleOfThread(tid, name);
     if (draw && !s.drawing) {
         s.drawing = true;
-        if (p.groups.Three()) {
+        if (p.groups.Three() || p.groups.Two()) {
             if (p.mode != Mode::Off) Changed();
             std::thread(Loop).detach();
         }
@@ -222,7 +225,8 @@ bool SetMode(const std::string& name) {
     Init();
     State& s = S();
     std::scoped_lock lk{s.lock};
-    if (!s.placement.groups.Three()) return name.empty() || mode == int(Mode::Off);
+    if (mode > 0 && !Fits(Mode(mode), s.placement.groups)) return false;
+    if (!s.placement.groups.Three() && !s.placement.groups.Two()) return true;
     s.placement.mode = name.empty() ? s.started : Mode(mode);
     Changed();
     return true;

@@ -10,7 +10,7 @@
 // BB_CPU_PLACE / graphics.state cpu_place: on (default but for Bloodborne; the split measured on the Thor), off (all cores,
 // as before), jobs_wide (the job workers also on the small cores), helpers_small (draw preparation, sound, files and
 // showing the picture on the small cores only), no_fast (bb:DrawRec on the middle cores, nothing on the fast ones),
-// fast_only (bb:DrawRec on the fast cores alone: stutters on the Thor, kept to compare).
+// fast_only (bb:DrawRec on the fast cores alone: stutters on the Thor, kept to compare), two_tier (Mode::TwoTier).
 // Always within the cores of thor_cpus. (tests/test_place.cpp)
 #pragma once
 
@@ -31,6 +31,10 @@ struct Groups {
     [[nodiscard]] bool Three() const {
         return small && middle && fast;
     }
+    /// PORT-PAD3: middle and fast only (Snapdragon 8 Elite: six and two).
+    [[nodiscard]] bool Two() const {
+        return !small && middle && fast;
+    }
 };
 
 /// The groups by the cores' top clocks (any unit). Fast: the highest. Middle: from three quarters of it. Small: the rest.
@@ -48,23 +52,30 @@ inline Groups GroupsOf(const std::vector<std::uint64_t>& clocks) {
     return g;
 }
 
-enum class Mode : int { Off, On, JobsWide, HelpersSmall, NoFast, FastOnly };
+/// TwoTier (PORT-PAD3): for a chip without small cores, where the others do nothing, and only there: bb:DrawRec and the
+/// game's thread, the two longest, on any core, everything else off the fast ones.
+enum class Mode : int { Off, On, JobsWide, HelpersSmall, NoFast, FastOnly, TwoTier };
+/// Whether a mode does something on a chip.
+inline bool Fits(Mode mode, const Groups& g) {
+    return mode == Mode::TwoTier ? g.Two() : mode != Mode::Off && g.Three();
+}
 
 /// The mode of a name; -1: none.
 inline int ModeOf(std::string_view name) {
-    constexpr std::string_view names[] = {"off", "on", "jobs_wide", "helpers_small", "no_fast", "fast_only"};
-    for (int i = 0; i < 6; ++i) {
+    constexpr std::string_view names[] = {"off", "on", "jobs_wide", "helpers_small", "no_fast", "fast_only", "two_tier"};
+    for (int i = 0; i < 7; ++i) {
         if (name == names[i]) return i;
     }
     return -1;
 }
 
-enum Role : int { Other, Draw, Game, Job, Prepare, Light, NumRoles };
+enum Role : int { Other, Draw, Game, Job, Prepare, Light, Main, NumRoles }; ///< Main: the game's own thread
 
 /// A thread's part by its name (15 characters, as Linux keeps it); `game`: the process's first thread, which runs the game.
 inline Role RoleOf(std::string_view name, bool game) {
     const auto starts = [&](std::string_view with) { return name.substr(0, with.size()) == with; };
-    if (game || starts("shadPS4:GpuComm") || starts("bb:VkRecorder")) return Game;
+    if (game) return Main;
+    if (starts("shadPS4:GpuComm") || starts("bb:VkRecorder")) return Game;
     if (name == "bb:DrawRec") return Draw;
     if (starts("job_update") || starts("job_render")) return Job;
     if (starts("bb:DrawPrep")) return Prepare;
@@ -83,13 +94,16 @@ inline Role RoleOf(std::string_view name, bool game) {
 /// The cores of a part within `allowed` (never 0 unless that is). What a choice of the player's leaves nothing of gives way:
 /// drawing to the middle cores, the rest to all that are allowed.
 inline Mask CoresOf(Role role, Mode mode, const Groups& g, Mask allowed) {
-    if (mode == Mode::Off || !g.Three()) return allowed;
+    if (!Fits(mode, g)) return allowed;
     const Mask small = g.small & allowed, middle = g.middle & allowed, fast = g.fast & allowed;
     const auto first = [](Mask a, Mask b, Mask c) { return a ? a : b ? b : c; };
     switch (role) {
     case Draw:
         if (mode == Mode::NoFast) return first(middle, allowed, 0);
         return mode == Mode::FastOnly ? first(fast, middle, allowed) : first(fast | middle, allowed, 0);
+    case Main:
+        if (mode == Mode::TwoTier) return first(fast | middle, allowed, 0);
+        [[fallthrough]];
     case Game:
         return first(middle, allowed, 0);
     case Job:

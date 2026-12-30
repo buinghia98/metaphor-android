@@ -121,7 +121,7 @@ int main() {
     assert(!GroupsOf({2016, 2016, 2016, 0, 2803, 2803, 2803, 3187}).Three());
     assert(!GroupsOf({}).Three());
 
-    assert(RoleOf("metaphor-game", true) == Game && RoleOf("bb:DrawRec", false) == Draw);
+    assert(RoleOf("metaphor-game", true) == Main && RoleOf("bb:DrawRec", false) == Draw);
     assert(RoleOf("bb:VkRecorder", false) == Game && RoleOf("bb:VkRecorder1", false) == Game);
     assert(RoleOf("shadPS4:GpuComm", false) == Game && RoleOf("shadPS4:GpuSche", false) == Other);
     assert(RoleOf("job_update_3", false) == Job && RoleOf("job_render_0", false) == Job);
@@ -153,6 +153,17 @@ int main() {
     }
     assert(CoresOf(Draw, Mode::On, thor, 0x7f) == 0x78 && CoresOf(Other, Mode::On, thor, 0xf8) == 0x78);
     assert(CoresOf(Game, Mode::On, thor, 0x87) == 0x87 && CoresOf(Draw, Mode::On, thor, 0x07) == 0x07);
+
+    // PORT-PAD3: two fast and six middle cores: only two_tier does something, and only there.
+    const Groups elite = GroupsOf({3530, 3530, 3530, 3530, 3530, 3530, 4320, 4320});
+    assert(elite.Two() && elite.middle == 0x3f && elite.fast == 0xc0 && !thor.Two() && !Groups{}.Two());
+    for (int m = 0; m < 6; ++m) assert(CoresOf(Draw, Mode(m), elite, all) == all && CoresOf(Job, Mode(m), elite, all) == all);
+    for (int r = 0; r < NumRoles; ++r) {
+        assert(CoresOf(Role(r), Mode::TwoTier, thor, all) == all);
+        assert(CoresOf(Role(r), Mode::TwoTier, elite, all) == (r == Draw || r == Main ? 0xff : 0x3f));
+        assert(CoresOf(Role(r), Mode::TwoTier, elite, 0xc0) == 0xc0);
+    }
+    assert(CoresOf(Main, Mode::On, thor, all) == 0x78 && ModeOf("two_tier") == 6);
 
     Hold(thor);
 
