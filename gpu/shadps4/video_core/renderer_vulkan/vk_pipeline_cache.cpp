@@ -1927,7 +1927,8 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         if (sel.motion && !RefreshGraphicsStages(sel)) {
             return false;
         }
-    } else if (WordsMotion(regs, num_bound, sel.infos[static_cast<u32>(Shader::SwStage::Fragment)])) { // PORT-PAD3
+    } else if (WordsMotion(regs, num_bound, sel.infos[static_cast<u32>(Shader::SwStage::Vertex)],
+                           sel.infos[static_cast<u32>(Shader::SwStage::Fragment)])) { // PORT-PAD3
         sel.motion = true;
         if (!RefreshGraphicsStages(sel)) {
             return false;

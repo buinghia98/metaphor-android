@@ -294,8 +294,9 @@ bool PipelineCache::MotionPossible(const Regs& regs, u32 num_bound) {
            regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs;
 }
 
-bool PipelineCache::WordsMotion(const Regs& regs, u32 num_bound, const Shader::Info* fs) {
-    return num_bound == 1 && fs && Shader::MotionVectors::Words(fs->pgm_hash) && ObjectMotion::WordsWanted() &&
+// PORT-PAD3 (another vertex program is drawn with one of the pixel programs too, for what is not known: left alone)
+bool PipelineCache::WordsMotion(const Regs& regs, u32 num_bound, const Shader::Info* vs, const Shader::Info* fs) {
+    return num_bound == 1 && vs && vs->pgm_hash == 0x25a46004 && fs && Shader::MotionVectors::Words(fs->pgm_hash) && ObjectMotion::WordsWanted() &&
            Shader::MotionVectors::positions_address != 0 &&
            !regs.color_buffers[Shader::MotionVectors::Output] && regs.depth_buffer.DepthValid() &&
            regs.depth_buffer.NumSamples() == 1 && !regs.IsClipDisabled() &&
@@ -436,10 +437,11 @@ const GraphicsPipeline* PipelineCache::TryRememberedSelection() {
         program.last_used = s.perm;
     }
     const auto vs = std::ranges::find(r.stages, SwStage::Vertex, &RememberedSelection::Stage::sw);
-    const auto fs = std::ranges::find(r.stages, SwStage::Fragment, &RememberedSelection::Stage::sw);
+    const auto fs = std::ranges::find(r.stages, SwStage::Fragment, &RememberedSelection::Stage::sw); // PORT-PAD3
     const bool motion = (MotionPossible(regs, num_bound) &&
                          MotionWanted(vs != r.stages.end() ? &vs->program->info : nullptr)) ||
-                        WordsMotion(regs, num_bound, fs != r.stages.end() ? &fs->program->info : nullptr);
+                        WordsMotion(regs, num_bound, vs != r.stages.end() ? &vs->program->info : nullptr,
+                                    fs != r.stages.end() ? &fs->program->info : nullptr);
     reason = 6;
     if (motion != r.motion) {
         return forget();
