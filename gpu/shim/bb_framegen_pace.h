@@ -116,6 +116,16 @@ inline double FirstHandMs(double now_ms, double last_hand_ms, double spacing_ms)
     return std::clamp(last_hand_ms + spacing_ms, now_ms, now_ms + spacing_ms);
 }
 
+/// PORT-PAD3 Native FG: the same from the moment the last frame was due, not from when the sleep ended: a thread always
+/// wakes a little late, and measured from there every cycle was longer than the game's period (29.94 of 30). A frame that
+/// waits longer than RestMs goes a fiftieth of the rest earlier, so that the delay of one late frame is worn off in a few
+/// seconds and does not stay. Never before now, never more than one spacing from now; after a gap, now.
+inline double NextDueMs(double now_ms, double last_due_ms, double spacing_ms) {
+    constexpr double RestMs = 2.0;
+    const double due = FirstHandMs(now_ms, last_due_ms, spacing_ms);
+    return due - std::max(0.0, due - now_ms - RestMs) / 50.0;
+}
+
 /// PORT-PAD3 Native FG: whether a real frame keeps its place in the cycle. One that got no generated frame before it is
 /// shown a spacing late, so that a single refusal does not break the rhythm; when nothing is generated for long (menus,
 /// no scene) that is only delay: after `Most` refusals in a row frames go out at once, until `Back` in a row were made.

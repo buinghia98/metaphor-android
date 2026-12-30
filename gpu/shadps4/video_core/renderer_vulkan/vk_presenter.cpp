@@ -1282,9 +1282,25 @@ void Presenter::PresentWithNativeFg(Frame* frame, const BbFramegen::Decision& de
     // A real frame keeps its place in the cycle when nothing was generated for it (a cut, no scene): the last
     // frame stays on the screen for the missing one's turn.
     const double now_ms = ms(Clock::now());
-    double at_ms = cycle ? BbFramegen::FirstHandMs(now_ms, lsfg_last_hand_ms, decision.spacing_ms) : now_ms;
+    double at_ms = cycle ? BbFramegen::NextDueMs(now_ms, native_due_ms, decision.spacing_ms) : now_ms;
     if (cycle && count == 1) {
         at_ms += decision.spacing_ms;
+    }
+    native_due_ms = at_ms + decision.spacing_ms * (count > 1 ? count - 1 : 0);
+    if (cycle) {
+        native_held_ms += native_due_ms - now_ms;
+        native_held_max_ms = std::max(native_held_max_ms, native_due_ms - now_ms);
+        ++native_held_count;
+    }
+    if (now_ms - native_told_ms > 10000.0) {
+        if (native_held_count) {
+            std::printf("Native FG: real frames held %.1f ms (most %.1f) for the one before them\n",
+                        native_held_ms / native_held_count, native_held_max_ms);
+            std::fflush(stdout);
+        }
+        native_told_ms = now_ms;
+        native_held_ms = native_held_max_ms = 0;
+        native_held_count = 0;
     }
     for (u32 k = 0; k < count; ++k) {
         std::this_thread::sleep_until(Clock::time_point{std::chrono::duration_cast<Clock::duration>(

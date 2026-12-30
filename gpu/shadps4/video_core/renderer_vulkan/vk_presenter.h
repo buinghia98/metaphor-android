@@ -210,6 +210,9 @@ private:
     bool lsfg_generating = false; ///< the last real frame had generated ones (frames_cap holds then)
     bool lsfg_movie = false;      ///< a movie streamed at the last real frame
     double lsfg_last_hand_ms = 0; ///< when a frame was last handed to the app
+    double native_due_ms = 0;     ///< PORT-PAD3 Native FG: when the last frame was to be handed over
+    double native_held_ms = 0, native_held_max_ms = 0, native_told_ms = 0; ///< how long real frames were held (log)
+    u32 native_held_count = 0;
     std::chrono::steady_clock::time_point lsfg_movie_seen{}; ///< when a movie last played (PollLsfgState)
 #endif
     Swapchain swapchain;

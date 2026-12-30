@@ -172,8 +172,28 @@ static void Movie() {
     CHECK(!HasMovieVideo(video.data(), 0));
 }
 
+/// Ten minutes at 30: frames come on the limiter's beat, one in 200 comes 12 ms late, a thread wakes 0.1 ms late, and a
+/// frame is not taken before the last one is handed over. The rate holds, and the wait of one late frame is worn off.
+static void NativeDue() {
+    const double period = 1000.0 / 30.0, spacing = period / 2;
+    double due = 0, free_at = 0, late = 0, worst_end = 0;
+    for (int i = 0; i < 18000; ++i) {
+        const double comes = i * period + (i % 200 == 100 ? 12.0 : 0.0);
+        const double now = std::max(comes, free_at);
+        const double first = NextDueMs(now, due, spacing);
+        CHECK(first >= now && first <= now + spacing);
+        due = first + spacing;
+        free_at = due + 0.1;
+        late = due - i * period - spacing;
+        if (i > 200 && i % 200 == 99) worst_end = std::max(worst_end, late);
+    }
+    CHECK(worst_end < 3.0);
+    CHECK(free_at < 18000 * period + 5.0);
+}
+
 int main() {
     NativeRhythm();
+    NativeDue();
     Targets();
     Counts();
     Steady();
