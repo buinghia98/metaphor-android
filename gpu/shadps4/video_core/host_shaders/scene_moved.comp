@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// bbport (docs/mt/upscale.md): the title upscaler's motion comes from the camera alone, so where
+// something that moves by itself has just been, the history still holds it: a trail. This marks, at
+// render size, where everything last frame had around this point was nearer than what is here now:
+// a reactive mask for FSR 3.1 and TAAU, a history cut for GSR 2. It keeps this frame's distances.
+// All four of last frame's samples around the point's exact place must have been nearer, so that a
+// still edge, which the jitter shows now from one side and now from the other, is never marked.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D distance_tex; // render size: expected previous, current
+layout(binding = 1) uniform sampler2D motion_tex;   // render size, pixels, previous - current
+layout(binding = 2) uniform sampler2D previous_tex; // last frame's view distance (in .g)
+layout(binding = 3) uniform sampler2D title_tex;    // the title's own reactive mask (optional)
+layout(binding = 4, r8) uniform writeonly image2D reactive_img;
+layout(binding = 5, rg16f) uniform writeonly image2D keep_img;
+
+layout(push_constant) uniform Params {
+    vec2 jitter;          // render pixels, this frame's
+    vec2 previous_jitter; // and last frame's
+    uint reset;
+    uint use_title;
+};
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = imageSize(reactive_img);
+    if (any(greaterThanEqual(p, size))) return;
+    const vec2 distances = texelFetch(distance_tex, p, 0).rg;
+    imageStore(keep_img, p, vec4(distances, 0.0, 0.0));
+    float reactive = use_title != 0u ? texelFetch(title_tex, p, 0).r : 0.0;
+    const vec2 motion = texelFetch(motion_tex, p, 0).rg;
+    // Where this point was among last frame's samples (texel i was sampled at i + 0.5 - jitter).
+    const ivec2 base = ivec2(floor(vec2(p) - jitter + motion + previous_jitter));
+    if (reset == 0u && distances.r > 0.0 && all(greaterThanEqual(base, ivec2(0))) &&
+        all(lessThan(base, size - 1))) {
+        float farthest = 0.0;
+        for (int y = 0; y <= 1; ++y)
+            for (int x = 0; x <= 1; ++x)
+                farthest = max(farthest, texelFetch(previous_tex, base + ivec2(x, y), 0).g);
+        if (distances.r > farthest * 1.04 + 0.05) reactive = 1.0;
+    }
+    imageStore(reactive_img, p, vec4(reactive));
+}

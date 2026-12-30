@@ -1,0 +1,29 @@
+Metaphor: ReFantazio on Android (unofficial)
+https://github.com/ducvd89/metaphor-android
+
+Built on Bloodborne for Android, whose notice follows and stays in force. Changed for this game since 2026-12-29.
+
+Bloodborne for Android
+https://github.com/ducvd89/Bloodborne-Android
+
+Based on bbport by deadinside28 — https://github.com/deadinside28/bloodborne_pc
+
+This app is a modified version of bbport (bloodborne_pc) for Android, distributed under a
+different name as ADDITIONAL_TERMS.md section 2 requires. It is licensed under the GNU General
+Public License, version 3 or (at your option) any later version (GPL-3.0-or-later, see LICENSE).
+Code taken from bbport after its 0.7 release carries bbport's additional terms under GPLv3
+sections 7(b) and 7(e) (ADDITIONAL_TERMS.md); code from bbport 0.7 and earlier, and code from
+shadPS4, is GPL-2.0-or-later and is redistributed here under GPL-3.0-or-later as its -or-later
+clause permits. Files keep their own copyright and license notices.
+
+No game code or data is part of this project.
+
+Third-party components and their notices: tools/android/frontend/THIRD_PARTY_LICENSES.txt.
+
+The v2 shader translator (gpu/shader/v2, gpu/shader/abi_v2) is bbport's own code, taken from
+bbport's testing branch (0.8-pre1; file headers: GPL-3.0-or-later, under ADDITIONAL_TERMS.md). It
+uses bbport's own GCN ISA table (gpu/shader/v2_compat/gcn/isa_table.inc); no Mesa ACO tables are
+copied, so no MIT notice is added for it. gpu/shader/v2_compat/shim/bbport_contributors.* is
+upstream's contributor attribution table, unmodified; the translator's output depends on it being
+intact. The shader scanner in tools/shader_scan is bbport's as well. Changed here: gpu/shader/v2/spirv
+declares a double type only for programs that use one (Adreno has no shaderFloat64).

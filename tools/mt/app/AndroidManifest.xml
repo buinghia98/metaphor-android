@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Metaphor app (tools/mt/build-apk.sh). Its classes are in the package the shared native frame path is bound to (JNI names);
+     the application id is its own, so it installs beside the other app of this repository. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.ducvd89.metaphor" android:versionCode="47" android:versionName="1.0.0">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="28" />
+    <!-- "Prepare the day guide" (one web page, at the player's tap), and the app's own update (docs/mt/update.md). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The player's own dump in shared storage (targetSdk 28: file paths, as the game process reads them). -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <!-- Unpacking PKGs and building the CPU instructions: foreground services with a partial wake lock. A running game: one without. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <application android:label="Metaphor ReFantazio" android:icon="@mipmap/icon" android:roundIcon="@mipmap/icon" android:theme="@style/GameTheme"
+        android:allowBackup="false" android:extractNativeLibs="true" android:isGame="true" android:appCategory="game"
+        android:requestLegacyExternalStorage="true">
+        <activity android:name="com.ducvd89.metaphor.MtActivity" android:exported="true" android:launchMode="singleTop" android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|density|smallestScreenSize|uiMode|fontScale">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service android:name="com.ducvd89.metaphor.AotBuildService" android:exported="false" />
+        <service android:name="com.ducvd89.metaphor.MtHoldService" android:label="Metaphor ReFantazio" android:exported="false" />
+        <service android:name="com.ducvd89.metaphor.MtUnpackService" android:exported="false" />
+        <receiver android:name="com.ducvd89.metaphor.UpdateReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

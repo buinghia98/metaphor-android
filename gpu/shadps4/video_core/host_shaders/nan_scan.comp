@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// bbport BB_NAN_SCAN (vk_nan_scan.h): counts the texels of one image level that hold NaN, Inf,
+// negative values or values above a limit in any channel. Exponent bits are tested directly: a
+// compiler may drop isnan().
+
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2D source;
+
+layout(set = 0, binding = 1, std430) buffer Result {
+    uint nans;
+    uint infs;
+    uint negatives;
+    uint big;
+    uint max_bits; // the largest finite value above zero, as float bits (they order like uints)
+    uint pad0;
+    uint pad1;
+    uint pad2;
+    uvec4 first[8]; // the first 8 texels row by row, small images only
+};
+
+layout(push_constant) uniform Push {
+    uvec2 size;
+    float limit;
+    uint small_image;
+};
+
+const uint BLOCK = 8;
+
+void main() {
+    const uvec2 base = gl_GlobalInvocationID.xy * BLOCK;
+    uint count_nan = 0u, count_inf = 0u, count_neg = 0u, count_big = 0u, largest = 0u;
+    for (uint y = base.y; y < min(base.y + BLOCK, size.y); ++y) {
+        for (uint x = base.x; x < min(base.x + BLOCK, size.x); ++x) {
+            const vec4 value = texelFetch(source, ivec2(x, y), 0);
+            const uvec4 bits = floatBitsToUint(value);
+            const uvec4 magnitude = bits & 0x7fffffffu;
+            const bvec4 is_nan = greaterThan(magnitude, uvec4(0x7f800000u));
+            const bvec4 is_inf = equal(magnitude, uvec4(0x7f800000u));
+            // Negative: the sign bit with a magnitude that is neither zero nor a NaN.
+            const bvec4 negative = bvec4(uvec4(notEqual(bits >> 31, uvec4(0u))) *
+                                         uvec4(notEqual(magnitude, uvec4(0u))) *
+                                         uvec4(not(is_nan)));
+            if (any(is_nan)) {
+                ++count_nan;
+            }
+            if (any(is_inf)) {
+                ++count_inf;
+            }
+            if (any(negative)) {
+                ++count_neg;
+            }
+            bool over = false;
+            for (uint c = 0u; c < 4u; ++c) {
+                if (bits[c] < 0x7f800000u) { // finite, sign clear
+                    largest = max(largest, bits[c]);
+                    over = over || uintBitsToFloat(bits[c]) > limit;
+                }
+            }
+            if (over) {
+                ++count_big;
+            }
+            const uint index = y * size.x + x;
+            if (small_image != 0u && index < 8u) {
+                first[index] = bits;
+            }
+        }
+    }
+    if (count_nan != 0u) {
+        atomicAdd(nans, count_nan);
+    }
+    if (count_inf != 0u) {
+        atomicAdd(infs, count_inf);
+    }
+    if (count_neg != 0u) {
+        atomicAdd(negatives, count_neg);
+    }
+    if (count_big != 0u) {
+        atomicAdd(big, count_big);
+    }
+    if (largest != 0u) {
+        atomicMax(max_bits, largest);
+    }
+}

@@ -1,0 +1,65 @@
+tu: write RB_CCU_CNTL and the RB_* magic registers from BR only
+
+RB registers belong to the BR pipe; tu6_init_static_regs runs with both
+threads (start of a primary command buffer) and in the BV bin preamble.
+The kernel logs "CP: AHB bus error" with the address of RB_CCU_CNTL.
+For tests (the rare GPU hang, docs/mt/perf.md); not part of the shipped drivers.
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 4eacd2f3..0ae539d5 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2183,12 +2183,19 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+       if (TU_DEBUG(NO_CONCURRENT_UNRESOLVES))
+          unresolve_mode = CONCURRENT_UNRESOLVE_MODE_DISABLED;
+ 
++      /* RB registers are BR's only; with BV running too (CP_SET_THREAD_BOTH at
++       * the start of a command buffer, and in BV's bin preamble) BV's write
++       * ends in "CP: AHB bus error".
++       */
++      tu_cond_exec_start(cs, CP_COND_REG_EXEC_0_MODE(THREAD_MODE) |
++                             CP_COND_REG_EXEC_0_BR);
+       tu_cs_emit_regs(cs, RB_CCU_CNTL(A7XX,
+          .gmem_fast_clear_disable =
+            !dev->physical_device->info->props.has_gmem_fast_clear,
+          .concurrent_resolve_mode = resolve_mode,
+          .concurrent_unresolve_mode = unresolve_mode,
+       ));
++      tu_cond_exec_end(cs);
+    }
+ 
+    for (size_t i = 0; i < ARRAY_SIZE(phys_dev->info->magic_raw); i++) {
+@@ -2223,7 +2230,15 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+             break;
+       }
+ 
++      /* The RB_* ones (0x88xx, 0x8exx) likewise from BR only. */
++      const bool rb = CHIP == A7XX && ((magic_reg.reg >> 8) == 0x88 ||
++                                       (magic_reg.reg >> 8) == 0x8e);
++      if (rb)
++         tu_cond_exec_start(cs, CP_COND_REG_EXEC_0_MODE(THREAD_MODE) |
++                                CP_COND_REG_EXEC_0_BR);
+       tu_cs_emit_write_reg(cs, magic_reg.reg, value);
++      if (rb)
++         tu_cond_exec_end(cs);
+    }
+ 
+    if (dev->physical_device->info->props.has_attachment_shading_rate) {
+@@ -2401,7 +2416,7 @@ VkResult
+ tu_init_bin_preamble(struct tu_device *device)
+ {
+    struct tu_cs preamble_cs;
+-   VkResult result = tu_cs_begin_sub_stream(&device->sub_cs, 256, &preamble_cs);
++   VkResult result = tu_cs_begin_sub_stream(&device->sub_cs, 512, &preamble_cs);
+    if (result != VK_SUCCESS)
+       return vk_startup_errorf(device->instance, result, "bin restore");
+ 
+@@ -2410,7 +2425,7 @@ tu_init_bin_preamble(struct tu_device *device)
+    device->bin_preamble_entry = tu_cs_end_sub_stream(&device->sub_cs, &preamble_cs);
+ 
+    if (device->physical_device->info->chip >= 7) {
+-      result = tu_cs_begin_sub_stream(&device->sub_cs, 256, &preamble_cs);
++      result = tu_cs_begin_sub_stream(&device->sub_cs, 512, &preamble_cs);
+       if (result != VK_SUCCESS)
+          return vk_startup_errorf(device->instance, result, "bin restore");
+ 

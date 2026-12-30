@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// bbport BB_HIDDEN_CULL: the smallest and the largest depth of each block of 8 x 8 pixels of the G-buffer's
+// depth, into memory the processor reads (vk_hidden_math.h).
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D depth;
+layout(set = 0, binding = 1, std430) writeonly buffer Blocks { vec2 blocks[]; };
+layout(push_constant) uniform Push { uvec2 size; } push;
+
+void main() {
+    const uvec2 across = (push.size + 7) / 8;
+    const uvec2 block = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(block, across))) {
+        return;
+    }
+    const ivec2 limit = ivec2(min(push.size, uvec2(textureSize(depth, 0)))) - 1;
+    float low = 1e30, high = -1e30;
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            const float z = texelFetch(depth, min(ivec2(block * 8) + ivec2(x, y), limit), 0).x;
+            low = min(low, z);
+            high = max(high, z);
+        }
+    }
+    blocks[block.y * across.x + block.x] = vec2(low, high);
+}

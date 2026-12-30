@@ -1,0 +1,169 @@
+bb (Metaphor): a PKG whose image key does not open with the fake-PKG keys (a retail PKG) is refused with a clear message instead of
+being unpacked into garbage; BB_PKG_RESUME=1 continues a stopped unpacking; write errors stop it. No key or method is added.
+
+--- a/src/core/crypto/crypto.cpp	2026-12-29 14:15:06
++++ b/src/core/crypto/crypto.cpp	2026-12-29 14:15:26
+@@ -69,7 +69,7 @@
+     return privateKey;
+ }
+ 
+-void Crypto::RSA2048Decrypt(std::span<CryptoPP::byte, 32> dec_key,
++bool Crypto::RSA2048Decrypt(std::span<CryptoPP::byte, 32> dec_key,
+                             std::span<const CryptoPP::byte, 256> ciphertext,
+                             bool is_dk3) { // RSAES_PKCS1v15_
+     // Create an RSA decryptor
+@@ -87,9 +87,14 @@
+ 
+     // Perform the decryption
+     CryptoPP::AutoSeededRandomPool rng;
+-    CryptoPP::DecodingResult result =
+-        rsaDecryptor.Decrypt(rng, ciphertext.data(), decrypted.size(), decrypted.data());
++    CryptoPP::DecodingResult result;
++    try { // a ciphertext that is not below the fake-PKG modulus (some retail PKGs) is refused, not thrown
++        result = rsaDecryptor.Decrypt(rng, ciphertext.data(), decrypted.size(), decrypted.data());
++    } catch (const CryptoPP::Exception&) {
++        return false;
++    }
+     std::copy(decrypted.begin(), decrypted.begin() + dec_key.size(), dec_key.begin());
++    return result.isValidCoding;
+ }
+ 
+ void Crypto::ivKeyHASH256(std::span<const CryptoPP::byte, 64> cipher_input,
+--- a/src/core/crypto/crypto.h	2026-12-29 14:15:06
++++ b/src/core/crypto/crypto.h	2026-12-29 14:15:26
+@@ -21,7 +21,7 @@
+     CryptoPP::RSA::PrivateKey FakeKeyset_keyset_init();
+     CryptoPP::RSA::PrivateKey DebugRifKeyset_init();
+ 
+-    void RSA2048Decrypt(std::span<CryptoPP::byte, 32> dk3,
++    bool RSA2048Decrypt(std::span<CryptoPP::byte, 32> dk3,
+                         std::span<const CryptoPP::byte, 256> ciphertext,
+                         bool is_dk3); // RSAES_PKCS1v15_
+     void ivKeyHASH256(std::span<const CryptoPP::byte, 64> cipher_input,
+--- a/src/core/file_format/pkg.cpp	2026-12-29 14:15:07
++++ b/src/core/file_format/pkg.cpp	2026-12-29 14:15:26
+@@ -3,6 +3,8 @@
+ 
+ #include </usr/include/zlib.h>
+ #include <cstdio>
++#include <cstdlib>
++#include <stdexcept>
+ #include "common/io_file.h"
+ #include "core/file_format/pkg.h"
+ #include "core/file_format/pkg_type.h"
+@@ -168,6 +170,9 @@
+         return false;
+     }
+ 
++    // bb-pkg-tool: set when the image key opened; without it the PFS cannot be read.
++    bool image_key_ok = false;
++
+     for (int i = 0; i < n_files; i++) {
+         PKGEntry entry{};
+         file.Read(entry.id);
+@@ -231,7 +236,7 @@
+             // imgkey_ to use for last step to get ekpfs
+             PKG::crypto.aesCbcCfb128Decrypt(ivKey, imgkeydata, imgKey);
+             // ekpfs key to get data and tweak keys.
+-            PKG::crypto.RSA2048Decrypt(ekpfsKey, imgKey, false);
++            image_key_ok = PKG::crypto.RSA2048Decrypt(ekpfsKey, imgKey, false);
+         } else if (entry.id == 0x80) {
+             // GENERAL_DIGESTS, seek;
+             // file.Seek(entry.offset, fsSeekSet);
+@@ -278,6 +283,12 @@
+         file.Seek(currentPos);
+     }
+ 
++    if (!image_key_ok) {
++        failreason = "RETAIL: this PKG is encrypted for a retail PS4 and cannot be read; "
++                     "only packages made from your own decrypted dump (fake PKGs) can";
++        return false;
++    }
++
+     // Read the seed
+     std::array<u8, 16> seed;
+     if (!file.Seek(pkgheader.pfs_image_offset + 0x370)) {
+@@ -304,6 +315,10 @@
+ 
+         // Retrieve PFSC from decrypted pfs_image.
+         pfsc_offset = GetPFSCOffset(pfs_decrypted);
++        if (pfsc_offset == static_cast<u32>(-1)) {
++            failreason = "The file system of this PKG cannot be read (damaged, or not a fake PKG)";
++            return false;
++        }
+         std::memcpy(pfsc.data(), pfs_decrypted.data() + pfsc_offset, length - pfsc_offset);
+ 
+         PFSCHdr pfsChdr;
+@@ -450,13 +465,37 @@
+         u64 nblocks = iNodeBuf[inode_number].Blocks;
+         s64 bsize = iNodeBuf[inode_number].Size;
+ 
++        // bb-pkg-tool: with BB_PKG_RESUME=1 (an unpacking that was stopped, into the same folder) a complete
++        // file is kept and a shorter one goes on from its last whole 64 KiB block: every block unpacks by itself.
++        u64 first_block = 0;
++        const char* resume = std::getenv("BB_PKG_RESUME");
++        if (resume && resume[0] == '1') {
++            std::error_code ec;
++            const u64 have = std::filesystem::file_size(extractPaths[inode_number], ec);
++            if (!ec && have == static_cast<u64>(bsize)) {
++                g_bytes_done += have;
++                PkgReportBytes(false);
++                return;
++            }
++            if (!ec && have < static_cast<u64>(bsize) && have >= 0x10000) {
++                first_block = have / 0x10000;
++                std::filesystem::resize_file(extractPaths[inode_number], first_block * 0x10000, ec);
++                if (ec) first_block = 0;
++                g_bytes_done += first_block * 0x10000;
++            }
++        }
++
+         Common::FS::IOFile inflated;
+-        inflated.Open(extractPaths[inode_number], Common::FS::FileAccessMode::Write);
++        inflated.Open(extractPaths[inode_number], first_block ? Common::FS::FileAccessMode::Append
++                                                              : Common::FS::FileAccessMode::Write);
++        if (!inflated.IsOpen()) {
++            throw std::runtime_error("cannot write " + extractPaths[inode_number].string());
++        }
+ 
+         Common::FS::IOFile pkgFile; // Open the file for each iteration to avoid conflict.
+         pkgFile.Open(pkgpath, Common::FS::FileAccessMode::Read);
+ 
+-        s64 size_decompressed = 0;
++        s64 size_decompressed = static_cast<s64>(first_block * 0x10000);
+         std::vector<char> compressedData;
+         std::vector<char> decompressedData(0x10000);
+ 
+@@ -464,7 +503,7 @@
+         std::vector<u8> pfsc(pfsc_buf_size);
+         std::vector<u8> pfs_decrypted(pfsc_buf_size);
+ 
+-        for (u64 j = 0; j < nblocks; j++) {
++        for (u64 j = first_block; j < nblocks; j++) {
+             u64 sectorOffset =
+                 sectorMap[sector_loc + j]; // offset into PFSC_image and not pfs_image.
+             u64 sectorSize = sectorMap[sector_loc + j + 1] -
+@@ -494,16 +533,21 @@
+             u64 written;
+             if (j < nblocks - 1) {
+                 written = decompressedData.size();
+-                inflated.WriteRaw<u8>(decompressedData.data(), written);
+             } else {
+                 // This is to remove the zeros at the end of the file.
+                 written = decompressedData.size() - static_cast<u64>(size_decompressed - bsize);
+-                inflated.WriteRaw<u8>(decompressedData.data(), written);
+             }
++            if (inflated.WriteRaw<u8>(decompressedData.data(), written) != written) {
++                throw std::runtime_error("write failed (storage full?): " +
++                                         extractPaths[inode_number].string());
++            }
+             g_bytes_done += written;
+             PkgReportBytes(false);
+         }
+         pkgFile.Close();
++        if (!inflated.Flush()) {
++            throw std::runtime_error("write failed (storage full?): " + extractPaths[inode_number].string());
++        }
+         inflated.Close();
+     }
+ }

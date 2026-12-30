@@ -1,0 +1,261 @@
+// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include "bbport_uma.h"
+#include "common/enum.h"
+#include "common/incremental_id.h"
+#include "common/types.h"
+#include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/texture_cache/image_info.h"
+#include "video_core/texture_cache/image_view.h"
+
+#include <atomic>
+#include <deque>
+#include <optional>
+#include <boost/container/small_vector.hpp>
+#include <boost/container/static_vector.hpp>
+
+namespace Vulkan {
+class Instance;
+class Runtime;
+} // namespace Vulkan
+
+VK_DEFINE_HANDLE(VmaAllocation)
+VK_DEFINE_HANDLE(VmaAllocator)
+
+namespace VideoCore {
+
+enum ImageFlagBits : u32 {
+    Empty = 0,
+    MaybeCpuDirty = 1 << 0, ///< The page this image is in was touched before the image address
+    CpuDirty = 1 << 1,      ///< Contents have been modified from the CPU
+    GpuDirty = 1 << 2, ///< Contents have been modified from the GPU (valid data in buffer cache)
+    Dirty = MaybeCpuDirty | CpuDirty | GpuDirty,
+    GpuModified = 1 << 3, ///< Contents have been modified from the GPU
+    Registered = 1 << 6,  ///< True when the image is registered
+    Picked = 1 << 7,      ///< Temporary flag to mark the image as picked
+};
+DECLARE_ENUM_FLAG_OPERATORS(ImageFlagBits)
+
+struct UniqueImage {
+    explicit UniqueImage() = default;
+    explicit UniqueImage(vk::Device device, VmaAllocator allocator)
+        : device{device}, allocator{allocator} {}
+    ~UniqueImage();
+
+    UniqueImage(const UniqueImage&) = delete;
+    UniqueImage& operator=(const UniqueImage&) = delete;
+
+    UniqueImage(UniqueImage&& other)
+        : allocator{std::exchange(other.allocator, VK_NULL_HANDLE)},
+          allocation{std::exchange(other.allocation, VK_NULL_HANDLE)},
+          image{std::exchange(other.image, VK_NULL_HANDLE)}, image_ci{std::move(other.image_ci)},
+          size_bytes{std::exchange(other.size_bytes, 0)} {}
+    UniqueImage& operator=(UniqueImage&& other) {
+        if (this == &other) return *this;
+        Destroy();
+        device = other.device;
+        image = std::exchange(other.image, VK_NULL_HANDLE);
+        allocator = std::exchange(other.allocator, VK_NULL_HANDLE);
+        allocation = std::exchange(other.allocation, VK_NULL_HANDLE);
+        image_ci = std::move(other.image_ci);
+        size_bytes = std::exchange(other.size_bytes, 0);
+        return *this;
+    }
+
+    void Create(const vk::ImageCreateInfo& image_ci);
+
+    void Destroy();
+
+    operator vk::Image() const {
+        return image;
+    }
+
+    operator bool() const {
+        return image;
+    }
+
+public:
+    vk::Device device{};
+    VmaAllocator allocator{};
+    VmaAllocation allocation{};
+    vk::Image image{};
+    vk::ImageCreateInfo image_ci{};
+    vk::DeviceSize size_bytes{};
+};
+
+struct Image {
+    explicit Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime,
+                   Common::SlotVector<ImageView>& slot_image_views, const ImageInfo& info);
+    ~Image();
+
+    Image(const Image&) = delete;
+    Image& operator=(const Image&) = delete;
+
+    Image(Image&&) = default;
+    Image& operator=(Image&&) = default;
+
+    bool Overlaps(VAddr overlap_cpu_addr, size_t overlap_size) const noexcept {
+        const VAddr overlap_end = overlap_cpu_addr + overlap_size;
+        const auto image_addr = info.guest_address;
+        const auto image_end = info.guest_address + info.guest_size;
+        return image_addr < overlap_end && overlap_cpu_addr < image_end;
+    }
+
+    vk::Image GetImage() const {
+        return backing->image.image;
+    }
+
+    vk::DeviceSize GetHostImageSize() const {
+        return backing->image.size_bytes;
+    }
+
+    bool IsTracked() {
+        return track_addr != 0 && track_addr_end != 0;
+    }
+
+    /// bbport: the flags change only like this. A guest thread's write fault marks an image as changed while
+    /// the GPU threads mark it as picked or drawn, not always under the cache's lock: with a plain
+    /// read-change-write the mark of the write could be lost, and the picture stayed old.
+    void SetFlags(ImageFlagBits bits) {
+        std::atomic_ref<u32>(reinterpret_cast<u32&>(flags)).fetch_or(u32(bits), std::memory_order_acq_rel);
+    }
+    void ClearFlags(ImageFlagBits bits) {
+        std::atomic_ref<u32>(reinterpret_cast<u32&>(flags)).fetch_and(~u32(bits), std::memory_order_acq_rel);
+    }
+
+    /// bbport: the end of every copy of `src` into this image (Vulkan::Runtime): what it holds now is not what
+    /// the game's memory gave it. Where the GPU drew none of it, the picture check looks at it (never a real mark: 1).
+    void TookPictureOf(const Image& src) {
+        if (True(src.flags & ImageFlagBits::GpuModified)) {
+            SetFlags(ImageFlagBits::GpuModified);
+            NoteGpuWritten(); // bbport BB_UMA
+        }
+        if (False(flags & ImageFlagBits::GpuModified)) {
+            source_mark = 1;
+        }
+        ClearFlags(ImageFlagBits::Dirty);
+    }
+
+    bool SafeToDownload() const {
+        return True(flags & ImageFlagBits::GpuModified) && False(flags & (ImageFlagBits::Dirty));
+    }
+
+    void AssociateDepth(ImageId depth_image_id, u64 depth_image_uid) {
+        depth_id = depth_image_id;
+        depth_uid = depth_image_uid;
+    }
+
+    void DisassociateDepth() {
+        depth_id = {};
+        depth_uid = {};
+    }
+
+    ImageView& FindView(const ImageViewInfo& view_info, bool ensure_guest_samples = true);
+
+    using Barriers = boost::container::small_vector<vk::ImageMemoryBarrier2, 32>;
+    void GetBarriers(Barriers& out_barriers, vk::ImageLayout dst_layout, vk::AccessFlags2 dst_mask,
+                     vk::PipelineStageFlags2 dst_stage,
+                     std::optional<SubresourceRange> subres_range = {});
+
+public:
+    struct BackingImage;
+    // bbport: fields every binding of the image reads, together ahead of the large ImageInfo
+    // (they were spread over several cache lines: one miss each per texture per draw).
+    ImageFlagBits flags = ImageFlagBits::Dirty;
+    struct {
+        u32 is_bound : 1;
+        u32 is_target : 1;
+        u32 needs_rebind : 1;
+        u32 force_general : 1;
+    } binding{};
+    struct {
+        u32 texture : 1;
+        u32 storage : 1;
+        u32 render_target : 1;
+        u32 depth_target : 1;
+        u32 vo_surface : 1;
+    } usage{};
+    bool scene_proxy = false; ///< bbport: SceneTargets holds a reduced-size proxy of it
+    /// bbport (Runtime::ClearImage): a clear of the whole image not recorded yet. The image is in
+    /// TransferDstOptimal, so whatever uses it next asks Runtime::Transit first, which records it;
+    /// a render pass that begins on it takes it as its loadOp instead.
+    bool pending_clear = false;
+    std::array<u32, 4> pending_clear_color{};
+    VAddr track_addr = 0;
+    VAddr track_addr_end = 0;
+    VAddr guest_begin = 0; ///< info.guest_address
+    VAddr guest_end = 0;   ///< info.guest_address + info.guest_size
+    BackingImage* backing{};
+    /// bbport: gc tick of the last LRU touch; skips the LRU list (a cache miss) when current.
+    mutable u64 lru_touched_tick = ~0ULL;
+    u64 tick_accessed_last{};
+    /// bbport: scheduler tick of the last binding that lets the GPU write it (render or depth target,
+    /// storage image); 0 never.
+    u64 gpu_write_tick{};
+    /// bbport BB_UMA: the image was noted as GPU-written (NoteGpuWritten), once.
+    bool uma_gpu_noted = false;
+    /// bbport BB_TEX_HOME: its re-tile differed from the game's bytes: never homed.
+    bool tex_home_never = false;
+    /// bbport BB_TEX_HOME: steady seconds of the last refresh from the game's memory (0: none yet),
+    /// and the second before which it is not looked at again (a home refused for now).
+    u32 tex_home_stamp = 0;
+    u32 tex_home_retry = 0;
+    /// bbport BB_UMA: the image is (or may now be) written by the GPU: what
+    /// TextureCache::OverlapsGpuImage says about its memory changes once, so the buffer cache's
+    /// in-place verdicts (UmaDirect's memo) are taken again. Call wherever a GPU write is noted.
+    void NoteGpuWritten() {
+        if (!uma_gpu_noted) {
+            uma_gpu_noted = true;
+            BbUma::NoteVerdictChange();
+        }
+    }
+    ImageId depth_id{};
+    u64 depth_uid{};
+    u64 image_uid{};
+
+    ImageInfo info;
+    /// bbport: the guest's description of it (`info` without the levels texture quality left out).
+    ImageInfo guest_info;
+    Vulkan::Runtime* runtime;
+    Common::SlotVector<ImageView>* slot_image_views;
+    vk::ImageAspectFlags aspect_mask = vk::ImageAspectFlagBits::eColor;
+    vk::SampleCountFlags supported_samples = vk::SampleCountFlagBits::e1;
+
+    vk::ImageUsageFlags usage_flags;
+    vk::FormatFeatureFlags2 format_features;
+    struct State {
+        vk::PipelineStageFlags2 pl_stage = vk::PipelineStageFlagBits2::eAllCommands;
+        vk::AccessFlags2 access_mask = vk::AccessFlagBits2::eNone;
+        vk::ImageLayout layout = vk::ImageLayout::eUndefined;
+    };
+    struct BackingImage {
+        UniqueImage image;
+        State state;
+        std::vector<State> subresource_states;
+        boost::container::small_vector<ImageViewInfo, 4> image_view_infos;
+        boost::container::small_vector<ImageViewId, 4> image_view_ids;
+        u32 last_view = 0; ///< bbport: index of the view FindView returned last
+        u32 num_samples;
+    };
+    std::deque<BackingImage> backing_images;
+    boost::container::static_vector<u64, 16> mip_hashes{};
+    u64 lru_id{};
+    u64 idle_waiting{}; ///< bbport: removed as idle: its bytes, counted in the cache until destroyed
+    u64 hash{};
+    /// A GPU-written image's guest bytes when it became MaybeCpuDirty (its pages given up): the
+    /// collector compares them before it writes the GPU's data back (TextureCache::KeepsGpuData).
+    u64 maybe_dirty_hash{};
+    /// bbport: the game's bytes at the last upload from them: a mark of the whole (BbPictureSource, 0: none), and
+    /// hashes of its part of a page shared with others at its start and end (0: none, or unknown).
+    u64 source_mark{};
+    u64 edge_hash[2]{};
+    u32 source_frame{}, source_uploads{}; ///< the frame of that upload, and how many there were
+
+private:
+    static Common::IncrementalIdProvider<u64> global_image_uid;
+};
+
+} // namespace VideoCore

@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The upscaled colour back into the game's scene colour, keeping the game's alpha, with the
+// sharpening of scene_output.comp done on the way (one pass instead of two). And, when the scene
+// was drawn reduced, the picture the tone mapping loads texel by texel written at the output size
+// (docs/mt/upscale.md): the tone mapping takes another path by it, so two things have to agree:
+//  - the mask: each output pixel takes all four channels of the reduced texel around it whose
+//    colour is closest to the upscaled colour;
+//  - the colour: an upscaled pixel at an edge is a mix of both sides, and either side's path turns
+//    such a mix into a white or a black point. Where the sides differ, the other side's share is
+//    taken out: the pixel is one side's mask and that side's colour. The edge is then as hard as
+//    the game's own at its native size, and the game's anti-aliasing runs after.
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform texture2D upscaled;
+layout(binding = 1, rgba16f) uniform image2D scene;
+// The reduced scene the upscaler read, when the scene was drawn reduced: its alpha (so that the
+// proxy need not be resolved into `scene` first) and its colour beside the mask.
+layout(binding = 2) uniform texture2D reduced;
+layout(binding = 3) uniform texture2D reduced_mask;
+layout(binding = 4, rgba8) uniform writeonly image2D full_mask;
+layout(binding = 5) uniform texture2D differs; // scene_sides.comp
+// The coverage of the mask's bit 8 at edges, gathered over frames: r coverage, g weight (of 8),
+// b the choice made from it, a the frame it was written in (1..255). This frame's and the last's.
+layout(binding = 6) uniform texture2D cover_before;
+layout(binding = 7, rgba8) uniform writeonly image2D cover_now;
+layout(binding = 8) uniform texture2D motion; // render pixels, previous - current
+
+layout(push_constant) uniform Params {
+    float sharpness; // 0..2
+    uint alpha_from_reduced;
+    vec2 jitter;     // render pixels: texel i was sampled at i + 0.5 - jitter
+    uint mask_mode;  // 0 no mask picture, 1 the mask alone, 2 and the colour made one side's;
+                     // plus 16: every point on the exposure path, 32: every point past it
+    float light;     // a reduced texel this bright (linear) is a light; 0: none is
+    float apart_from; // the sides' colours differ by at least this much (squared) before one is taken out
+    uint frame;       // 1..255, counting; 0: the choice is this frame's alone
+};
+
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+vec3 squash(vec3 c) { c = max(c, vec3(0.0)); return c / (1.0 + luma(c)); }
+vec3 expand(vec3 c) { return c / max(1.0 - luma(c), 1e-4); }
+// What the tone mapping goes by: bit 8 of alpha and the index in blue's upper half.
+ivec2 side(vec4 mask) { return ivec2(int(mask.a * 255.0 + 0.5) & 8, int(mask.b * 255.0 + 0.5) >> 4); }
+
+// bbport diagnosis (graphics.state scene_path): the tone mapping takes a point through exposure and
+// film curve where bit 8 of the mask's alpha is clear, and past them where it is set. That choice is
+// made from this frame's render texels, the colour under it is the upscaled one: along a figure the
+// two paths alternate in render points. With one path for every point that pattern cannot be.
+vec4 on_path(vec4 mask) {
+    const uint path = mask_mode >> 4;
+    if (path == 0u) return mask;
+    const uint a = uint(mask.a * 255.0 + 0.5);
+    mask.a = float(path == 1u ? a & ~8u : a | 8u) / 255.0;
+    return mask;
+}
+
+// bbport: which side of the mask an output point at a figure's edge is, steady over frames.
+// The tone mapping takes a point through exposure or past it by bit 8 of the mask; chosen from one
+// frame's render texels the boundary was a saw of render points under the smooth upscaled colour,
+// light and dark points all along every silhouette. Each frame's choice is one sample of which side
+// covers the point; over the jitter's phases their weighted share is the coverage at output
+// resolution, and half of it the boundary, as the game has it without an upscaler.
+// History is kept only where sides meet, and only from the frame before: nothing trails behind a
+// figure, and a cut or a skipped frame starts anew.
+const float WeightMax = 6.0;
+
+uint bit_of(vec4 mask) { return uint(mask.a * 255.0 + 0.5) & 8u; }
+
+uint covered(ivec2 p, ivec2 size, ivec2 centre, ivec2 bound, vec2 pos, uint chosen_bit) {
+    // This frame's sample: what this frame alone would choose (the texel closest in colour), the
+    // more the nearer the frame's samples fall to the point. (Without history, as after a cut, the
+    // choice is then that frame's own.)
+    const vec2 d = (vec2(centre) + 0.5 - jitter - pos) * vec2(size) / vec2(bound + 1);
+    const float w = 0.08 + exp(-1.2 * dot(d, d));
+    const float now = chosen_bit != 0u ? 1.0 : 0.0;
+    // Where it was: with a figure's vectors where one of the texels around is of it (bit set).
+    vec2 moved = texelFetch(motion, centre, 0).rg;
+    for (int i = 0; i < 9; ++i) {
+        const ivec2 t = clamp(centre + ivec2(i % 3, i / 3) - 1, ivec2(0), bound);
+        if (bit_of(texelFetch(reduced_mask, t, 0)) != 0u) {
+            moved = texelFetch(motion, t, 0).rg;
+            break;
+        }
+    }
+    const vec2 was = vec2(p) + moved * vec2(size) / vec2(bound + 1);
+    const ivec2 base = ivec2(floor(was));
+    const vec2 f = was - vec2(base);
+    const uint last = frame == 1u ? 255u : frame - 1u;
+    float share = 0.0, weight = 0.0, held = 0.0, valid = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        const ivec2 t = base + ivec2(i & 1, i >> 1);
+        if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, size))) continue;
+        const vec4 h = texelFetch(cover_before, t, 0);
+        if (uint(h.a * 255.0 + 0.5) != last) continue;
+        const float k = ((i & 1) != 0 ? f.x : 1.0 - f.x) * ((i >> 1) != 0 ? f.y : 1.0 - f.y);
+        share += h.r * k;
+        weight += h.g * WeightMax * k;
+        held += h.b * k;
+        valid += k;
+    }
+    if (valid > 0.25) {
+        share /= valid;
+        weight /= valid;
+        held /= valid;
+    } else {
+        weight = 0.0;
+    }
+    const float covered_now = (share * weight + now * w) / (weight + w);
+    // Near half, what was chosen before stays: a line half a render point wide would blink.
+    float choice = covered_now > 0.6 ? 1.0 : covered_now < 0.4 ? 0.0
+                 : valid > 0.25     ? (held > 0.5 ? 1.0 : 0.0)
+                                    : (covered_now >= 0.5 ? 1.0 : 0.0);
+    imageStore(cover_now, p, vec4(covered_now, min(weight + w, WeightMax) / WeightMax, choice,
+                                  float(frame) / 255.0));
+    return choice > 0.5 ? 8u : 0u;
+}
+
+// Writes the mask at `p`; true: `colour` was made one side's.
+bool write_mask(ivec2 p, ivec2 size, inout vec3 colour) {
+    const ivec2 bound = textureSize(reduced, 0) - 1;
+    const vec2 pos = (vec2(p) + 0.5) * vec2(bound + 1) / vec2(size);
+    const ivec2 centre = clamp(ivec2(floor(pos + jitter)), ivec2(0), bound);
+    if (texelFetch(differs, centre, 0).r < 0.5) { // nothing to choose: most of the picture
+        imageStore(full_mask, p, on_path(texelFetch(reduced_mask, centre, 0)));
+        return false;
+    }
+    const vec3 want = squash(colour);
+    vec4 masks[9];
+    vec3 colours[9];
+    float weights[9];
+    float best = 1e30, brightest = 0.0;
+    int chosen = 4, plain = -1;
+    for (int i = 0; i < 9; ++i) {
+        const ivec2 t = clamp(centre + ivec2(i % 3, i / 3) - 1, ivec2(0), bound);
+        masks[i] = texelFetch(reduced_mask, t, 0);
+        const vec3 raw = texelFetch(reduced, t, 0).rgb;
+        brightest = max(brightest, luma(raw));
+        // The one on the exposure path with the least of the index, in any order of the texels.
+        const ivec2 path = side(masks[i]);
+        if (path.x == 0 && (plain < 0 || path.y < side(masks[plain]).y)) plain = i;
+        colours[i] = squash(raw);
+        const vec3 d = colours[i] - want;
+        const vec2 off = vec2(t) + 0.5 - jitter - pos;
+        weights[i] = exp(-dot(off, off));
+        const float cost = dot(d, d) + 0.004 * dot(off, off);
+        if (cost < best) {
+            best = cost;
+            chosen = i;
+        }
+    }
+    // Around a light (a lit window, a lamp) this frame's texels are not to be had steady: which one
+    // a pixel is closest to, and that side's colour, change with every jitter and every leaf in
+    // front, and putting them in place of the upscaled colour, which is steady, made the lights'
+    // edges dance. There the colour stays as upscaled, and the path is one and the same every
+    // frame, the one with the exposure where one of the texels has it. A mix with something so
+    // bright is bright on either path, so there is no black or white point to take out.
+    const bool lit = light > 0.0 && brightest > light;
+    if (lit && plain >= 0) chosen = plain;
+    else if (frame != 0u) {
+        const uint of = bit_of(masks[chosen]);
+        bool both = false;
+        for (int i = 0; i < 9 && !both; ++i) both = bit_of(masks[i]) != of;
+        if (both) { // the bit's side by the coverage, then as before among that side's texels
+            const uint bit = covered(p, size, centre, bound, pos, of);
+            float nearest = 1e30;
+            for (int i = 0; i < 9; ++i) {
+                if (bit_of(masks[i]) != bit) continue;
+                const ivec2 t = clamp(centre + ivec2(i % 3, i / 3) - 1, ivec2(0), bound);
+                const vec3 d = colours[i] - want;
+                const vec2 off = vec2(t) + 0.5 - jitter - pos;
+                const float cost = dot(d, d) + 0.004 * dot(off, off);
+                if (cost < nearest) {
+                    nearest = cost;
+                    chosen = i;
+                }
+            }
+        } else {
+            // Near an edge but of one side this frame: kept, or a point that is mixed only in
+            // some frames would start again from one sample each time and stand out.
+            imageStore(cover_now, p, vec4(of != 0u ? 1.0 : 0.0, 2.0 / WeightMax, of != 0u ? 1.0 : 0.0,
+                                          float(frame) / 255.0));
+        }
+    }
+    imageStore(full_mask, p, on_path(masks[chosen]));
+    if ((mask_mode & 15u) != 2u || lit) return false;
+    const ivec2 mine = side(masks[chosen]);
+    vec3 own = vec3(0.0), other = vec3(0.0);
+    float own_w = 0.0, other_w = 0.0;
+    for (int i = 0; i < 9; ++i) {
+        if (side(masks[i]) == mine) {
+            own += colours[i] * weights[i];
+            own_w += weights[i];
+        } else {
+            other += colours[i] * weights[i];
+            other_w += weights[i];
+        }
+    }
+    if (own_w <= 0.0 || other_w <= 0.0) return false;
+    const vec3 a = own / own_w, b = other / other_w;
+    const vec3 across = a - b;
+    const float apart = dot(across, across);
+    // A black or white point needs sides that differ much (a dark figure before bright ground).
+    // Where they do not, as at night, nothing is to be seen of the mix, and taking a side's colour
+    // from this frame's few texels broke the figure's one-point lines into steps of render pixels:
+    // the lines lie on the silhouette, where the sides meet.
+    if (apart <= max(apart_from, 1e-4)) return false;
+    // want = share * a + (1 - share) * b along the line between the sides.
+    const float share = clamp(dot(want - b, across) / apart, 0.0, 1.0);
+    // The less of the own side there is in it, the more the side's own colour is taken (what the
+    // line does not explain is not to be carried over).
+    const vec3 pure = mix(a, want + (1.0 - share) * across, share);
+    colour = expand(clamp(pure, vec3(0.0), vec3(0.98)));
+    return true;
+}
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = imageSize(scene);
+    if (any(greaterThanEqual(p, size))) return;
+    float alpha;
+    if (alpha_from_reduced != 0u) {
+        // The texel a nearest resolve of the proxy would have put here.
+        const ivec2 from = textureSize(reduced, 0);
+        alpha = texelFetch(reduced, ivec2((vec2(p) + 0.5) * vec2(from) / vec2(size)), 0).a;
+    } else {
+        alpha = imageLoad(scene, p).a;
+    }
+    const ivec2 bound = textureSize(upscaled, 0) - 1;
+    vec3 color = texelFetch(upscaled, min(p, bound), 0).rgb;
+    const bool one_sided = mask_mode != 0u && write_mask(p, size, color);
+    if (sharpness > 0.0 && !one_sided) {
+        const vec3 middle = squash(color);
+        const vec3 a = squash(texelFetch(upscaled, clamp(p + ivec2(-1, 0), ivec2(0), bound), 0).rgb);
+        const vec3 b = squash(texelFetch(upscaled, clamp(p + ivec2(1, 0), ivec2(0), bound), 0).rgb);
+        const vec3 c = squash(texelFetch(upscaled, clamp(p + ivec2(0, -1), ivec2(0), bound), 0).rgb);
+        const vec3 d = squash(texelFetch(upscaled, clamp(p + ivec2(0, 1), ivec2(0), bound), 0).rgb);
+        // Unsharp mask of the brightness alone, held inside the neighbourhood's range and applied as
+        // one gain: no halos, and no colour put together from different neighbours' channels (such
+        // a mix can be brighter than 1 here, which expand() turns into a white point).
+        const float l = luma(middle), la = luma(a), lb = luma(b), lc = luma(c), ld = luma(d);
+        const float lo = min(l, min(min(la, lb), min(lc, ld)));
+        const float hi = max(l, max(max(la, lb), max(lc, ld)));
+        const float sharp = clamp(l + (4.0 * l - la - lb - lc - ld) * (0.2 * sharpness), lo, hi);
+        color = expand(middle * (sharp / max(l, 1e-5)));
+    }
+    imageStore(scene, p, vec4(color, alpha));
+}

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// bbport (docs/mt/upscale.md): at render size, whether the mask picture says the same all around a
+// texel. Only around those where it does not has scene_write.comp anything to choose.
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform texture2D reduced_mask;
+layout(binding = 1, r8) uniform writeonly image2D differs;
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = imageSize(differs);
+    if (any(greaterThanEqual(p, size))) return;
+    const vec4 mine = texelFetch(reduced_mask, p, 0);
+    bool other = false;
+    for (int i = 0; i < 9 && !other; ++i) {
+        other = texelFetch(reduced_mask, clamp(p + ivec2(i % 3, i / 3) - 1, ivec2(0), size - 1), 0) != mine;
+    }
+    imageStore(differs, p, vec4(other ? 1.0 : 0.0));
+}

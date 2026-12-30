@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Camera motion from the scene depth and any pair of cameras (upscale/scene_math.h). Outputs, at
+// render size: motion in render pixels (previous - current), view distances (previous camera's
+// expectation, current), and the depth with near = 0 (for upscalers that assume it).
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D depth_tex;
+// The G-buffer's own vectors for what moves: previous - current in pixels, valid, depth.
+layout(binding = 1) uniform sampler2D object_tex;
+layout(binding = 2, rg16f) uniform writeonly image2D motion_img;
+layout(binding = 3, rg16f) uniform writeonly image2D distance_img;
+layout(binding = 4, r32f) uniform writeonly image2D depth_img;
+
+layout(push_constant) uniform Params {
+    mat4 reproject;  // current NDC (homogeneous) -> previous clip
+    vec4 depth_map;  // viewport z scale, z offset; projection a/s, b (ndc = a/s + b/distance)
+    vec2 size;       // render pixels
+    vec2 jitter;     // render pixels, the viewport's shift
+    vec2 ndc_sign;   // signs of the viewport's x and y scale
+    uint reversed;
+    uint objects;
+};
+
+const float FAR = 60000.0; // as far as a half float goes
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(vec2(p), size))) return;
+    const float depth = texelFetch(depth_tex, p, 0).r;
+    const float ndc_z = (depth - depth_map.y) / depth_map.x;
+    const vec2 uv = (vec2(p) + 0.5 - jitter) / size;
+    const vec4 ndc = vec4((uv * 2.0 - 1.0) * ndc_sign, ndc_z, 1.0);
+    const float base = ndc_z - depth_map.z;
+    float distance_now = abs(base) > 1e-9 ? depth_map.w / base : FAR;
+    if (!(distance_now > 0.0) || distance_now > FAR) distance_now = FAR;
+    const vec4 prev = reproject * ndc;
+    vec2 motion = vec2(0.0);
+    float expected = -1.0; // behind the previous camera
+    if (prev.w > 1e-6) {
+        const vec2 prev_uv = prev.xy / prev.w * ndc_sign * 0.5 + 0.5;
+        motion = (prev_uv - uv) * size;
+        expected = min(prev.w * distance_now, FAR);
+    }
+    if (objects != 0u) {
+        // A pixel a later draw covered without a vector has another depth than the vector's.
+        const vec4 own = texelFetch(object_tex, p, 0);
+        const float tolerance = max(2e-7, abs(base) * 0.01);
+        if (own.b > 0.99 && abs(own.a - depth) < tolerance && !any(isnan(own.rg)) &&
+            !any(isinf(own.rg))) {
+            motion = own.rg;
+        }
+    }
+    imageStore(motion_img, p, vec4(motion, 0.0, 0.0));
+    imageStore(distance_img, p, vec4(expected, distance_now, 0.0, 0.0));
+    imageStore(depth_img, p, vec4(reversed != 0u ? 1.0 - depth : depth));
+}

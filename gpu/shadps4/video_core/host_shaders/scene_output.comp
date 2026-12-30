@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The upscaled picture as it goes back into the game's scene color: optional sharpening (the
+// history stays unsharpened) and the debug views (BB_SCENE_VIEW: 1 motion, 2 revealed pixels and
+// locks, 3 distance).
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D input_tex;  // output size
+layout(binding = 1) uniform sampler2D motion_tex; // render size
+layout(binding = 2) uniform sampler2D aux_tex;    // output size (TAAU) or anything
+layout(binding = 3) uniform sampler2D distance_tex;
+layout(binding = 4, rgba16f) uniform writeonly image2D result_img;
+
+layout(push_constant) uniform Params {
+    float sharpness; // 0..2
+    uint view;
+};
+
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+vec3 squash(vec3 c) { c = max(c, vec3(0.0)); return c / (1.0 + luma(c)); }
+vec3 expand(vec3 c) { return c / max(1.0 - luma(c), 1e-4); }
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = imageSize(result_img);
+    if (any(greaterThanEqual(p, size))) return;
+    const vec2 uv = (vec2(p) + 0.5) / vec2(size);
+    const ivec2 bound = textureSize(input_tex, 0) - 1;
+    const vec3 middle = squash(texelFetch(input_tex, min(p, bound), 0).rgb);
+    vec3 color = middle;
+    if (sharpness > 0.0) {
+        const vec3 a = squash(texelFetch(input_tex, clamp(p + ivec2(-1, 0), ivec2(0), bound), 0).rgb);
+        const vec3 b = squash(texelFetch(input_tex, clamp(p + ivec2(1, 0), ivec2(0), bound), 0).rgb);
+        const vec3 c = squash(texelFetch(input_tex, clamp(p + ivec2(0, -1), ivec2(0), bound), 0).rgb);
+        const vec3 d = squash(texelFetch(input_tex, clamp(p + ivec2(0, 1), ivec2(0), bound), 0).rgb);
+        // Unsharp mask of the brightness alone, held inside the neighbourhood's range and applied as
+        // one gain: no halos, and no colour put together from different neighbours' channels (such
+        // a mix can be brighter than 1 here, which expand() turns into a white point).
+        const float l = luma(middle), la = luma(a), lb = luma(b), lc = luma(c), ld = luma(d);
+        const float lo = min(l, min(min(la, lb), min(lc, ld)));
+        const float hi = max(l, max(max(la, lb), max(lc, ld)));
+        const float sharp = clamp(l + (4.0 * l - la - lb - lc - ld) * (0.2 * sharpness), lo, hi);
+        color = middle * (sharp / max(l, 1e-5));
+    }
+    color = expand(color);
+    if (view == 1u) {
+        const vec2 mv = texture(motion_tex, uv).rg;
+        color = vec3(0.15 * luma(color)) + vec3(clamp(abs(mv) / 8.0, 0.0, 1.0), 0.0);
+    } else if (view == 2u) {
+        const vec4 aux = texture(aux_tex, uv);
+        color = vec3(0.3 * luma(color)) + vec3(aux.b, aux.g * 0.6, 0.0);
+    } else if (view == 3u) {
+        color = vec3(log2(1.0 + texture(distance_tex, uv).g) / 16.0);
+    }
+    imageStore(result_img, p, vec4(color, 1.0));
+}
