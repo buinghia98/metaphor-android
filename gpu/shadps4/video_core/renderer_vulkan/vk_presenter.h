@@ -46,6 +46,7 @@ struct Frame {
     u64 ready_tick;
     bool is_hdr{false};
     u8 id{};
+    u64 native_tick{};  ///< PORT-PAD3 Native FG: the draw scheduler's last work with this image
     Frame* generated{}; ///< PORT-PAD3 Native FG: the frame to show before this one, owned by it
     u64 latency_id{}; ///< bbport: BB_LSFG_LATENCY record of the game frame (vk_frame_latency.h), 0: none
 };
@@ -204,6 +205,7 @@ private:
     bool native_fg_on = false; ///< PORT-PAD3: Native FG is the engine (then lsfg is null)
     bool lsfg_paused = false; ///< bbport: frame generation paused while a movie plays (PollLsfgState)
     BbFramegen::Pacer lsfg_pacer;
+    BbFramegen::Rhythm native_rhythm; ///< PORT-PAD3
     BbFramegen::Guard lsfg_guard;
     bool lsfg_generating = false; ///< the last real frame had generated ones (frames_cap holds then)
     bool lsfg_movie = false;      ///< a movie streamed at the last real frame

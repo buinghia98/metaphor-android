@@ -6,6 +6,7 @@
 // comparison is of U with U's earlier self through one and the same curve, not of the game's 8-bit result with ours.
 // Statistics: interface pixels, pixels, and the curve's exponent from pixels without interface.
 #version 450
+#extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 0, binding = 0) uniform sampler2D fin;
 layout(set = 0, binding = 1) uniform sampler2D pic;
@@ -13,6 +14,7 @@ layout(set = 0, binding = 2, rgba8) uniform image2D pre;
 layout(set = 0, binding = 3, rgba8) uniform writeonly image2D layer;
 layout(set = 0, binding = 4, std430) buffer Stats { uint st[]; }; // interface, pixels, sum xy, sum xx, |F - pre| * 4
 layout(push_constant) uniform PC { int W, H; float c; uint flags; uint off; } pc; // flags 1: there is an interface to look for
+#include "curve.glsl"
 shared uint sm;
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -24,7 +26,7 @@ void main() {
         f = texelFetch(fin, p, 0).rgb;
         if ((pc.flags & 1u) != 0u) {
             l = clamp(texelFetch(pic, p, 0).rgb, 0.0, 1.0);
-            q = floor(pow(l, vec3(pc.c)) * 255.0 + 0.5) / 255.0;
+            q = display_code(l, pc.c);
             vec3 b = imageLoad(pre, p).rgb;
             ui = any(greaterThan(abs(q - b), vec3(0.5 / 255.0)));
         }
@@ -37,7 +39,7 @@ void main() {
         atomicAdd(st[pc.off], sm);
         atomicAdd(st[pc.off + 1u], 256u);
         if ((pc.flags & 1u) != 0u && !ui && l.g > 0.02 && l.g < 0.7 && f.g > 0.02 && f.g < 0.98) {
-            float x = log(l.g), y = log(f.g);
+            float x = log(l.g), y = log(display_linear(f.g)); // (the exponent, without the target's sRGB coding)
             atomicAdd(st[pc.off + 2u], uint(clamp(x * y, 0.0, 30.0) * 256.0 + 0.5));
             atomicAdd(st[pc.off + 3u], uint(clamp(x * x, 0.0, 30.0) * 256.0 + 0.5));
             atomicAdd(st[pc.off + 4u], uint(abs(f.g - q.g) * 255.0 * 4.0 + 0.5));

@@ -20,6 +20,17 @@ struct Run {
     }
 };
 
+static void NativeRhythm() {
+    Rhythm r;
+    CHECK(r.Next(true));
+    for (int i = 1; i < Rhythm::Most; ++i) CHECK(r.Next(false)); // a few refusals keep the rhythm
+    CHECK(!r.Next(false));
+    CHECK(!r.Next(true));
+    CHECK(!r.Next(false)); // one good frame is not enough
+    CHECK(!r.Next(true) && !r.Next(true) && r.Next(true));
+    for (int i = 0; i < 100; ++i) CHECK(r.Next(i % 5 != 0)); // scattered refusals never stop it
+}
+
 static void Targets() {
     CHECK(TargetFps(0, 0) == 60);
     CHECK(TargetFps(1, 0) == 30);
@@ -162,6 +173,7 @@ static void Movie() {
 }
 
 int main() {
+    NativeRhythm();
     Targets();
     Counts();
     Steady();

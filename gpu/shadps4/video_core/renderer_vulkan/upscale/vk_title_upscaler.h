@@ -90,6 +90,11 @@ public:
     [[nodiscard]] SceneResolution::Size SmaaSize() const;
     /// The display pass: a frame ends.
     void OnFrameStart();
+    /// PORT-PAD3: the frame's scene has ended. Unlike AfterSceneEnd(), a later pass with three targets and a depth
+    /// buffer (the game has one after the tone mapping) does not take it back.
+    [[nodiscard]] bool SceneDone() const noexcept {
+        return done;
+    }
 
 private:
     /// At the scene's end: `ps` is the tone mapping's shader and its input is upscaled; null: its output

@@ -618,6 +618,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             gen->ready_semaphore = draw_scheduler.GetWorkSemaphore()->Handle();
             gen->ready_tick = draw_scheduler.CurrentTick();
             last_tick = gen->ready_tick;
+            frame->native_tick = gen->native_tick = gen->ready_tick; // (both are read or written by it)
             if (made && NativeFg::WritesReal()) {
                 frame->ready_tick = gen->ready_tick;
             }
@@ -1247,6 +1248,7 @@ void Presenter::PollNativeFg() {
         return;
     }
     native_fg_on = wanted;
+    native_rhythm.Reset();
     NativeFg::Publish(false, false);
     std::printf("Native FG: %s\n", wanted ? "on (x2; Bloodframe off)" : "off");
     ApplyLsfgState(BbLsfgState::State{lsfg_requested});
@@ -1260,7 +1262,8 @@ void Presenter::PresentWithNativeFg(Frame* frame, const BbFramegen::Decision& de
     const u32 buffer_set = swapchain.Generation();
     std::array<u32, 2> held{};
     u32 count = 0;
-    Frame* const between = decision.count > 0 ? frame->generated : nullptr;
+    const bool cycle = decision.count > 0 && native_rhythm.Next(frame->generated != nullptr);
+    Frame* const between = cycle ? frame->generated : nullptr;
     for (Frame* const shown : {between, frame}) {
         if (shown && SubmitToSwapchain({.image = shown->image,
                                         .width = shown->width,
@@ -1275,7 +1278,6 @@ void Presenter::PresentWithNativeFg(Frame* frame, const BbFramegen::Decision& de
     // A real frame keeps its place in the cycle when nothing was generated for it (a cut, no scene): the last
     // frame stays on the screen for the missing one's turn.
     const double now_ms = ms(Clock::now());
-    const bool cycle = decision.count > 0;
     double at_ms = cycle ? BbFramegen::FirstHandMs(now_ms, lsfg_last_hand_ms, decision.spacing_ms) : now_ms;
     if (cycle && count == 1) {
         at_ms += decision.spacing_ms;
@@ -1412,6 +1414,13 @@ Frame* Presenter::GetRenderFrame(bool capped) {
 
     if (frame->width != expected_frame_width || frame->height != expected_frame_height ||
         frame->is_hdr != swapchain.GetHDR()) {
+        // PORT-PAD3 Native FG: shown and done with, but its generation may still read it (or never was shown).
+        if (const u64 tick = std::exchange(frame->native_tick, 0)) {
+            const vk::Semaphore work = draw_scheduler.GetWorkSemaphore()->Handle();
+            const vk::SemaphoreWaitInfo info{.semaphoreCount = 1, .pSemaphores = &work, .pValues = &tick};
+            while (device.waitSemaphores(&info, 1'000'000'000) == vk::Result::eTimeout) {
+            }
+        }
         RecreateFrame(frame, expected_frame_width, expected_frame_height);
     }
 

@@ -842,7 +842,7 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
         if constexpr (requires { upscaler.WantMotion(true); }) upscaler.WantMotion(NativeFg::Wanted());
     }(*title_upscaler);
     title_upscaler->OnDraw(draw, ps, color, depth);
-    if (NativeFg::Wanted() && title_upscaler->AfterSceneEnd()) { // PORT-PAD3
+    if (NativeFg::Wanted() && title_upscaler->SceneDone()) { // PORT-PAD3
         native_fg->OnDraw(draw, color, true, Draws2D(pipeline));
     }
 }

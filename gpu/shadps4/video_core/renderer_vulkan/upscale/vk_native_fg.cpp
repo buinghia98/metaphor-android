@@ -63,11 +63,14 @@ int Choice(const std::atomic<int>& live, int started) {
 }
 
 enum Why : u32 {
-    Made, Paused, NoScene, NoVectors, NoLast, Cut, Gap, NoPicture, PictureChanged, BadFormat, WhyCount
+    Made, Paused, NoScene, NoVectors, NoLast, Cut, Gap, NoPicture, PictureChanged, Covered, BadFormat, WhyCount
 };
 constexpr std::array<const char*, WhyCount> WhyName{
     "generated", "paused by the pacer", "no scene", "no vectors", "no last frame", "cut", "gap",
-    "no picture without interface", "picture changed", "format"};
+    "no picture without interface", "picture changed", "interface over the whole picture", "format"};
+/// PORT-PAD3: above this share the interface is a fade, a tint or a menu over everything: the generated frame would only
+/// repeat the real one. Known some frames late; the picture is still taken apart, to see when it ends.
+constexpr double CoveredShare = 0.75;
 
 // Push constants, as the shaders declare them.
 struct OpPush { s32 iw, ih; float thr, zmin; u32 flags; };
@@ -154,7 +157,8 @@ struct NativeFg::Impl {
     u64 picture_uid = 0;
     bool finished = false, dirty = false;
     bool missed = false; ///< an interface draw came whose picture could not be taken
-    float curve = 1.0f / 2.2f; ///< until it is measured
+    double cover = 0.0; ///< the interface's share, of the last frame measured
+    float curve = 1.0f; ///< the exponent before the sRGB coding, until it is measured
 
     std::array<u64, StatSlices> stat_tick{};
     u32 stat_next = 0;
@@ -661,6 +665,7 @@ struct NativeFg::Impl {
         if (a.scene_of != frame - 1 || a.whole_of != frame - 1) return NoLast;
         if (c.cut) return Cut;
         if (gap) return Gap;
+        if (apart && cover > CoveredShare) return Covered;
         if (!generating.load(std::memory_order_relaxed)) return Paused;
         Between(real, to);
         return Made;
@@ -794,7 +799,7 @@ struct NativeFg::Impl {
         vmaInvalidateAllocation(instance.GetAllocator(), stats.allocation, slice * StatWords * sizeof(u32),
                                 StatWords * sizeof(u32));
         const u32* st = stats.words + slice * StatWords;
-        const double cover = double(st[0]) / double(out_width) / double(out_height);
+        cover = double(st[0]) / double(out_width) / double(out_height);
         cover_sum += cover;
         cover_max = std::max(cover_max, cover);
         ++cover_count;

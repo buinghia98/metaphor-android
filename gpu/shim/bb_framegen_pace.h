@@ -116,6 +116,30 @@ inline double FirstHandMs(double now_ms, double last_hand_ms, double spacing_ms)
     return std::clamp(last_hand_ms + spacing_ms, now_ms, now_ms + spacing_ms);
 }
 
+/// PORT-PAD3 Native FG: whether a real frame keeps its place in the cycle. One that got no generated frame before it is
+/// shown a spacing late, so that a single refusal does not break the rhythm; when nothing is generated for long (menus,
+/// no scene) that is only delay: after `Most` refusals in a row frames go out at once, until `Back` in a row were made.
+class Rhythm {
+public:
+    static constexpr int Most = 10, Back = 3;
+    /// One real frame of a cycle; `made`: a frame was generated for it. True: keep the cycle's times.
+    bool Next(bool made) {
+        run = made == last ? run + 1 : 1;
+        last = made;
+        if (run >= (made ? Back : Most)) {
+            keeping = made;
+        }
+        return keeping;
+    }
+    void Reset() {
+        *this = Rhythm{};
+    }
+
+private:
+    int run{};
+    bool last{true}, keeping{true};
+};
+
 /// While frames are generated and the real ones stay below their goal for SlowSeconds, the flow scale
 /// goes down a step (the framegen's GPU time falls with it). A step that brings no more real frames is the
 /// last one: the game itself is what is slow, and every step stops the picture while the framegen starts
