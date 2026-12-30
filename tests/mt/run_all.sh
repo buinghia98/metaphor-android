@@ -169,6 +169,7 @@ t_draw_prep() { # the real draw preparation, switched on and off while submissio
         -Igpu/layer -Igpu/games -Igpu/cp -Igpu/shadps4 -Igpu/third_party/half/include -isystem "$inc" tests/test_draw_prep.cpp \
         gpu/shadps4/video_core/renderer_vulkan/vk_draw_prep.cpp -Wl,-undefined,dynamic_lookup && run
 }
+t_arena_read() { build CXX20 -fsanitize=address,undefined -Igpu/shim tests/test_arena_read.cpp && run; }
 t_power() { build CXX20 -fsanitize=thread -Igpu/shim -Igpu/shadps4 tests/test_power.cpp && run; }
 t_memory_search() { build C -Isrc tests/test_memory_search.c && run; }
 t_growth_maps() { build C -Isrc tests/test_growth_maps.c && run; }
@@ -272,7 +273,7 @@ LONG="py_prepare_native pad_latch gcn_spirv android_mods py_mods_android"
 TESTS="$LONG atlas content fiber file_mods font guest_cpu idle_textures ime io_audio io_files io_rtc json zlib kernel_more mt_services title guide_state net_threads
 thread_start addon_turns online runtime sema tex_home uma_granules pace pad pause_clock mt_pad_bridge mouse_input bbperf memory_tables hot_gpu_write texture_reuse button_legend legend_prompt memory_search growth_maps axis_watch label_guard heap_check cheats physx_lists cloth_time vram_retry motion_history ui_composition cp_decoder gpl_precompile pipeline_ahead pass_load screen_shape fill_shader cp_fastpath settings live real_output gpu_bytes upscale_record scene_prepass upscaler_support scene_math_taau aot_native
 aot_patchers aot_strict aot_variants guest_code_hooks gpu_vulkan aot_so_check recomp_abi recomp_x86_ops recomp_pkgs recomp_game_checks
-mt_framegen place power draw_prep android_native_cpu android_nav mt_app mt_saves mt_update mt_ime_bridge mt_dialog_bridge mt_pkg mt_run_script mt_guide mt_graphics mt_fonts mt_guide_live mt_menu mt_pause mt_controls mt_apk mt_abi mt_prepare py_shader_host
+mt_framegen place arena_read power draw_prep android_native_cpu android_nav mt_app mt_saves mt_update mt_ime_bridge mt_dialog_bridge mt_pkg mt_run_script mt_guide mt_graphics mt_fonts mt_guide_live mt_menu mt_pause mt_controls mt_apk mt_abi mt_prepare py_shader_host
 $(for p in $PYTESTS; do [[ " $LONG " == *" $p "* ]] || printf '%s ' "$p"; done)"
 
 if [[ ${1:-} == --one ]]; then

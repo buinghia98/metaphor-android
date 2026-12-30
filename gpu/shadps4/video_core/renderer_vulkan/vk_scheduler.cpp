@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include "bbport_arena_read.h"
 #include "bbport_backtrace.h"
 #include <unistd.h>
 #include <functional>
@@ -1753,6 +1754,23 @@ void Scheduler::NoteBreadcrumbs(u64 tick) {
         this);
 }
 
+// PORT-PAD3 (bbport_arena_read.h): what this submission wrote into the arenas is visible to the processor once its tick
+// is reached.
+void Scheduler::RecordHostBarrier() {
+    if (!BbArenaRead::TakeHostBarrier(this)) {
+        return;
+    }
+    Record([](vk::CommandBuffer cmdbuf) {
+        const vk::MemoryBarrier2 to_host{
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+            .dstAccessMask = vk::AccessFlagBits2::eHostRead,
+        };
+        cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+    });
+}
+
 void Scheduler::SubmitExecution(SubmitInfo& info) {
     ProducerScope producer{*this, "SubmitExecution"};
     if (async_submit) {
@@ -1779,6 +1797,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
 
     EndRendering();
     CarrySuspend(false);
+    RecordHostBarrier(); // PORT-PAD3
     if (auto* profiler = GpuProfiler::Get(); profiler && profiler->Records(this)) {
         // Until the next submission's first timestamp: mostly the GPU waiting for it.
         profiler->Mark(GpuProfiler::BetweenSubmissionsKey, [] { return std::string{"(between submissions: GPU idle)"}; });
@@ -1872,6 +1891,7 @@ void Scheduler::SubmitAsync(SubmitInfo& info) {
     }
     EndRendering();
     CarrySuspend(false);
+    RecordHostBarrier(); // PORT-PAD3
     NoteBreadcrumbs(signal_value);
     if (auto* profiler = GpuProfiler::Get(); profiler && profiler->Records(this)) {
         profiler->Mark(GpuProfiler::BetweenSubmissionsKey, [] { return std::string{"(between submissions: GPU idle)"}; });

@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <magic_enum/magic_enum.hpp>
 #include "bbport_title.h"
+#include "bbport_arena_read.h"
 #include "bbport_copy.h"
 #include "bbport_toggles.h"
 #include "bbport_sections.h"
@@ -101,6 +102,7 @@ struct GpuWriteTicks {
     Table coarse{CoarseShift}; ///< 1 MiB pages (writes over FineLimit)
     std::mutex mutex;          ///< leaf creation
     void Note(u64 address, u64 size, u64 tick) {
+        BbArenaRead::NoteGpuWrite(tick); // PORT-PAD3
         if (size == 0 || (address + size - 1) >> AddressBits) {
             return;
         }
@@ -607,6 +609,9 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
       gds_buffer{instance, 0, GDS_BUFFER_SIZE, MemoryType::Stream, "GDS Buffer"},
       memory_semaphore{instance} {
     integrated_gpu = instance.IsIntegrated();
+    BbArenaRead::arena_scheduler = &scheduler; // PORT-PAD3
+    std::printf("Arena read: %d (BB_ARENA_READ, arena_read in graphics.state), %s\n", BbArenaRead::mode.load(),
+                instance.GetReadbackQueue() ? "not used: there is a readback queue" : "no readback queue");
     non_sparse_arenas = WantNonSparseArenas(instance);
     Detail::non_sparse_arenas.store(non_sparse_arenas, std::memory_order_relaxed);
     if (BbGuestMemory::UmaRequested()) {
@@ -1076,7 +1081,17 @@ void BufferCache::WaitForPageWrites(VAddr device_addr, u64 size) {
 
 void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool assume_locks) {
     BbStats::readbacks.fetch_add(1, std::memory_order_relaxed);
-    if (is_write && !assume_locks && !TwinsEnabled() && !title_is_bloodborne()) {
+    // PORT-PAD3: how long the game's thread stands here, and who waits (bbport_arena_read.h).
+    struct WriterTime {
+        bool on;
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        ~WriterTime() {
+            if (on) {
+                BbArenaRead::writers.Note(0, u64((std::chrono::steady_clock::now() - start) / std::chrono::nanoseconds{1}));
+            }
+        }
+    } writer_time{is_write && !assume_locks};
+    if (is_write && !assume_locks && !TwinsEnabled() && !title_is_bloodborne() && BbArenaRead::WriterWaits()) {
         WaitForPageWrites(device_addr, size);
     }
     std::array<char, 16> requester{};
@@ -1139,12 +1154,15 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
         // and protected), instead of waiting for GPU writes that have nothing to do with it.
         VAddr download_start = window_start, download_end = window_end;
         if (is_write && PageAloneWhenPending()) {
-            u64 window_tick = 0;
+            u64 window_tick = 0, window_bytes = 0;
             gpu_modified_ranges.ForEachInRange(
                 window_start, window_end - window_start, [&](VAddr start, VAddr end) {
                     window_tick = std::max(window_tick, WriteTicks().Newest(start, end - start));
+                    window_bytes += end - start;
                 });
-            if (window_tick != 0 && !scheduler.IsFree(window_tick)) {
+            // PORT-PAD3: read directly, the pages around come along only when they are few bytes.
+            if ((window_tick != 0 && !scheduler.IsFree(window_tick)) ||
+                (BbArenaRead::On() && window_bytes > BbArenaRead::WindowBytes)) {
                 download_start = Common::AlignDown(device_addr, TRACKER_BYTES_PER_PAGE);
                 download_end = Common::AlignUp(device_addr + size, TRACKER_BYTES_PER_PAGE);
             }
@@ -1303,6 +1321,30 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
             }
         }
     }
+    // PORT-PAD3 (bbport_arena_read.h): no readback queue: out of the arena as the processor sees it, once the
+    // submission that wrote the bytes is done. All GPU writes into an arena note their tick (WriteTicks), arena
+    // merges too; the submission ended with a barrier towards the host.
+    const u8* const view = !fast && BbArenaRead::Covered(write_tick) && WriteTracking() && !GuestInPlace()
+                               ? arena->HostView()
+                               : nullptr;
+    if (view) {
+        const u64 tick = BbArenaRead::TickToWait(write_tick, scheduler.CurrentTick());
+        if (!scheduler.IsFree(tick)) {
+            scheduler.Wait(tick);
+        }
+        // Copies queued earlier may still have to read what the game's memory held until now.
+        for (const auto& copy : copies) {
+            scheduler.WaitHostCopiesFor(arena_base + copy.srcOffset, copy.size);
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        std::vector<u8> data(total_size_bytes);
+        for (const auto& copy : copies) {
+            std::memcpy(data.data() + copy.dstOffset, view + copy.srcOffset, copy.size);
+        }
+        write_back(data.data(), 0);
+        fast = true;
+        BbArenaRead::direct.Note(total_size_bytes, u64((std::chrono::steady_clock::now() - wait_start) / std::chrono::nanoseconds{1}));
+    }
     if (!fast) {
         const auto download =
             staging_pool.Request(total_size_bytes, VideoCore::MemoryType::HostCached);
@@ -1313,6 +1355,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
         scheduler.Finish();
         download.buffer->Invalidate(download.offset, download.size);
         write_back(download.mapped, download.offset);
+        BbArenaRead::finished.Note(total_size_bytes, u64((std::chrono::steady_clock::now() - wait_start) / std::chrono::nanoseconds{1})); // PORT-PAD3
     }
     if (auto* log = Readbacks()) {
         const auto now = std::chrono::steady_clock::now();
@@ -2148,6 +2191,15 @@ void BufferCache::PrintArenas() const {
                             live ? "" : ", merged away");
     }
     std::printf("Growth arenas:%s\n", text.c_str());
+    // PORT-PAD3: which way GPU-written bytes came back, since the start.
+    const auto times = [](const BbArenaRead::Times& t) {
+        return fmt::format("{} ({} KiB, {:.1f} ms in all, longest {:.1f}, {} over 10 ms)", t.count.load(),
+                           t.bytes.load() >> 10, t.ns.load() / 1e6, t.longest.load() / 1e6, t.over10.load());
+    };
+    std::printf("Growth readbacks: arena_read=%d; command thread: read directly %s, by a copy after all work %s; "
+                "the game's writes that stood in them %s\n",
+                BbArenaRead::mode.load(), times(BbArenaRead::direct).c_str(),
+                times(BbArenaRead::finished).c_str(), times(BbArenaRead::writers).c_str());
 }
 
 void BufferCache::MigrateBackedArenas(const Buffer* merged, u64 base_block, u64 end_block) {
@@ -5475,6 +5527,9 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, u64 arena_offs
             static constexpr u32 ZmaskUncompressed = 0xf;
             note_uma_write();
             runtime.FillBuffer(arena, arena_offset, size, ZmaskUncompressed);
+            if (BbArenaRead::On()) {
+                NoteWriteTick(device_addr, size); // PORT-PAD3
+            }
             return true;
         } else {
             LOG_WARNING(Render_Vulkan, "Unhandled metadata type {}", magic_enum::enum_name(*type));
@@ -5524,6 +5579,10 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, u64 arena_offs
     }
     if (buffer_copies.empty()) {
         return false;
+    }
+    if (BbArenaRead::On()) {
+        NoteWriteTick(device_addr, arena->size_bytes - arena_offset < image.info.guest_size
+                                       ? arena->size_bytes - arena_offset : u64(image.info.guest_size)); // PORT-PAD3
     }
     // bbport BB_TILE_BACK_LOG=1 (diagnostics): each image written back into the game's memory
     // because a texel buffer reads it, with the age of its last GPU write in submissions.

@@ -102,3 +102,27 @@ Play or leave running for an hour or more with several loads, then `grep '^.*Gro
   managed with the game closed, 4 GiB after a run). `dumpsys meminfo` calls what is off "Lost RAM" (3.5 GB): no leak, and
   `MemAvailable` at the start says little (5.9 or 8.7 GB for the same device).
 - Not proven: what set it off. All four had FSR 3.1 on, the good runs before GSR 2.
+
+## What the GPU wrote, read back when the game writes beside it (`BB_ARENA_READ`, `arena_read`; PORT-PAD3)
+
+**Who:** the game's heap allocator (`+0xfe84a0` takes a block, `+0xfe87b0` gives one back) writes block heads and links
+into 4 KiB pages that also hold what a compute shader wrote (skinned vertices). Such a page is write-protected, and its
+newest bytes are in the arena: the write faults and waits for them (`BufferCache::ReadMemory`).
+
+**Why so long** (read from the code; the times are of the OnePlus Pad 3, Grand Trad, 60 fps limit): the "guest writes that
+waited" of the `Growth GPU:` line count the first wait only, for the submission that writes the page. After it came a
+copy: with a readback queue it waits for that submission alone, but Turnip has one queue, so the copy went behind all
+recorded work and the command thread stood in `Scheduler::Finish` for it. In frames with such a write that thread waited
+22 ms for the GPU against 9 in the others, and the frame took 39.5 ms against 24.
+
+`arena_read` (live; `BB_ARENA_READ` at the start; 0, the default, as before):
+- `1`: once the submission that wrote the bytes is done they are read from the arena's own memory, mapped for the
+  processor (device memory is host-visible there). The command thread waits for that submission if it has to.
+- `2`: the same, but the game's thread waits first, as before, and the command thread works on meanwhile. When the page is
+  written again in that time, there is a second wait.
+
+Only for arenas with memory of their own that is host-visible and coherent, only for writes whose tick is known. The wait is for
+one submission more than noted, and the submissions concerned end with a barrier towards the host. Not cached for the
+processor: the 512 KiB around the page come along only while they are 64 KiB of data or less. Not run on a device yet.
+`Growth readbacks:` tells once a minute how many went which way and how long they took, with the switch off too.
+Test: `tests/mt/run_all.sh arena_read` (which submission is waited for; not the memory itself).

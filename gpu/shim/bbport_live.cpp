@@ -14,6 +14,7 @@
 
 #include "bbport_place.h"
 #include "bbport_power.h"
+#include "bbport_arena_read.h"
 #include "bbport_settings.h"
 #include "video_core/renderer_vulkan/bb_effects.h"
 #include "video_core/renderer_vulkan/vk_soft_half_live.h"
@@ -137,6 +138,9 @@ bool ApplyByHand(const std::string& key, const std::string& value) {
         BbPower::hint = value == "honest" ? BbPower::Hint::Honest : value == "off" ? BbPower::Hint::Off : BbPower::Hint::Now;
     } else if (key == "submit_reuse") {
         BbPower::submit_reuse = number == 1;
+    } else if (key == "arena_read") { // PORT-PAD3 (bbport_arena_read.h)
+        if (!value.empty() && (number < 0 || number > 2)) return true;
+        BbArenaRead::mode = value.empty() ? BbArenaRead::FromEnv() : number;
     } else if (key == "draw_prep") {
         BbPower::draw_prep = number != 0;
     } else if (key == "wake_batch_us") {
