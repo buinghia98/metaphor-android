@@ -9,11 +9,13 @@
 
 #include <vk_mem_alloc.h>
 
+#include "bbport_live.h"
 #include "ffx_vk_portable.h"
 #include "video_core/host_shaders/scene_motion_comp.h"
 #include "video_core/host_shaders/scene_moved_comp.h"
 #include "video_core/host_shaders/scene_output_comp.h"
 #include "video_core/host_shaders/taau_comp.h"
+#include "video_core/renderer_vulkan/upscale/fsr_tune.h"
 #include "video_core/renderer_vulkan/vk_gsr2.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -52,6 +54,10 @@ struct OutputPush {
 };
 
 constexpr u32 Slices = 4;
+/// PORT-PAD3: how soon FSR 3.1 gives its history less weight when the camera moves (weight 0.15 from 0.5 / this pixels of a
+/// 3840x2160 picture a frame). AMD's is 1. This game's camera always sways, 0.2 to 0.8 such pixels a frame while the player
+/// stands: the long history was then resampled every frame and lost its detail (docs/mt/upscale.md).
+constexpr float FsrVelocity = 2.0f;
 constexpr u32 Queries = 4; ///< start, after motion, after upscale, after output
 
 /// One compute pass: `sampled` combined image samplers, then `storage` storage images.
@@ -81,7 +87,7 @@ struct UpscaleCore::Impl {
     Target motion, distance, depth01, history[2], aux[2], upscaled, result;
     u32 width = 0, height = 0, out_width = 0, out_height = 0;
     u32 current = 0;
-    bool fresh = true;
+    bool fresh = true, complete = false;
 
     std::unique_ptr<GsrUpscaler> gsr2;
     FfxVkPortableUpscaleContext* fsr = nullptr;
@@ -182,8 +188,10 @@ struct UpscaleCore::Impl {
     }
 
     /// May send the current command buffer (Finish): fetch it afterwards.
-    void Ensure(u32 w, u32 h, u32 ow, u32 oh) {
-        if (motion.view && w == width && h == height && ow == out_width && oh == out_height) {
+    /// `all`: also what an upscaler needs, not the motion pass alone (PORT-PAD3 Mode::MotionOnly).
+    void Ensure(u32 w, u32 h, u32 ow, u32 oh, bool all) {
+        if (motion.view && w == width && h == height && ow == out_width && oh == out_height &&
+            (complete || !all)) {
             return;
         }
         // A rare event (start, a preset change): wait rather than track the old images.
@@ -200,14 +208,22 @@ struct UpscaleCore::Impl {
         motion = MakeTarget(vk::Format::eR16G16Sfloat, w, h);
         distance = MakeTarget(vk::Format::eR16G16Sfloat, w, h);
         depth01 = MakeTarget(vk::Format::eR32Sfloat, w, h);
-        for (u32 i = 0; i < 2; ++i) {
+        complete = all;
+        for (Target* t : {&history[0], &history[1], &aux[0], &aux[1], &upscaled, &result, &moved, &keep[0],
+                          &keep[1]}) {
+            t->view.reset();
+            t->image = VideoCore::UniqueImage{};
+        }
+        for (u32 i = 0; all && i < 2; ++i) {
             history[i] = MakeTarget(vk::Format::eR16G16B16A16Sfloat, ow, oh);
             aux[i] = MakeTarget(vk::Format::eR16G16B16A16Sfloat, ow, oh);
         }
-        upscaled = MakeTarget(vk::Format::eR16G16B16A16Sfloat, ow, oh);
-        result = MakeTarget(vk::Format::eR16G16B16A16Sfloat, ow, oh);
-        moved = MakeTarget(vk::Format::eR8Unorm, w, h);
-        for (u32 i = 0; i < 2; ++i) {
+        if (all) {
+            upscaled = MakeTarget(vk::Format::eR16G16B16A16Sfloat, ow, oh);
+            result = MakeTarget(vk::Format::eR16G16B16A16Sfloat, ow, oh);
+            moved = MakeTarget(vk::Format::eR8Unorm, w, h);
+        }
+        for (u32 i = 0; all && i < 2; ++i) {
             keep[i] = MakeTarget(vk::Format::eR16G16Sfloat, w, h);
         }
         keep_valid = false;
@@ -215,6 +231,7 @@ struct UpscaleCore::Impl {
         u32 n = 0;
         for (Target* t : {&motion, &distance, &depth01, &history[0], &history[1], &aux[0], &aux[1],
                           &upscaled, &result, &moved, &keep[0], &keep[1]}) {
+            if (!t->view) continue;
             barriers[n++] = {
                 .srcStageMask = vk::PipelineStageFlagBits2::eNone,
                 .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
@@ -306,6 +323,9 @@ struct UpscaleCore::Impl {
 
     static u32 FsrFlags(const Scene::DepthRange& range) {
         u32 flags = FFX_VK_PORTABLE_CONTEXT_HDR_COLOR_INPUT | FFX_VK_PORTABLE_CONTEXT_AUTO_EXPOSURE;
+        const int test = BbLive::fsr_test.load(std::memory_order_relaxed); // PORT-PAD3 diagnosis
+        if (test & 1) flags &= ~u32(FFX_VK_PORTABLE_CONTEXT_HDR_COLOR_INPUT);
+        if (test & 2) flags &= ~u32(FFX_VK_PORTABLE_CONTEXT_AUTO_EXPOSURE);
         if (range.reversed) flags |= FFX_VK_PORTABLE_CONTEXT_DEPTH_INVERTED;
         if (range.infinite) flags |= FFX_VK_PORTABLE_CONTEXT_DEPTH_INFINITE;
         return flags;
@@ -394,6 +414,15 @@ struct UpscaleCore::Impl {
         info.enableSharpening = in.sharpness > 0.0f ? VK_TRUE : VK_FALSE;
         info.reset = in.reset || fresh ? VK_TRUE : VK_FALSE;
         info.frameId = frame_id++;
+        // PORT-PAD3: AMD's velocityFactor (see docs/mt/upscale.md).
+        static const float velocity_started = [] {
+            const char* env = std::getenv("BB_FSR_VELOCITY");
+            const float factor = env ? float(std::atof(env)) : FsrVelocity;
+            return factor >= 0.0f && factor <= 8.0f ? factor : FsrVelocity;
+        }();
+        const float velocity_live = BbLive::fsr_velocity.load(std::memory_order_relaxed);
+        FsrTune::velocity.store(velocity_live >= 0.0f ? velocity_live : velocity_started,
+                                std::memory_order_relaxed);
         if (ffxVkPortableValidateUpscaleDispatchInfo(&create, &info) ||
             ffxVkPortableUpscaleContextRecordDispatch(fsr, &info) != FFX_VK_PORTABLE_OK) {
             std::printf("Scene upscale: FSR 3.1 dispatch failed\n");
@@ -410,7 +439,7 @@ struct UpscaleCore::Impl {
             ffxVkPortableUpscaleContextDestroy(fsr);
             fsr = nullptr;
         }
-        Ensure(in.width, in.height, in.out_width, in.out_height);
+        Ensure(in.width, in.height, in.out_width, in.out_height, in.mode != Mode::MotionOnly);
         const auto cmd = scheduler.CommandBuffer();
         const u32 slice = u32(frame_id % Slices);
         if (pool) {
@@ -443,6 +472,17 @@ struct UpscaleCore::Impl {
                      push, width, height);
         }
         Barrier(cmd);
+        if (in.mode == Mode::MotionOnly) { // PORT-PAD3
+            out = {};
+            out.motion = vk::Image(motion.image);
+            out.motion_view = *motion.view;
+            out.distance = vk::Image(distance.image);
+            previous_jitter = in.jitter;
+            keep_valid = false;
+            fresh = true; // an upscaler chosen next starts anew
+            ++frame_id;
+            return true;
+        }
         // What moved by itself: its place gets no history (the title's mask is taken along).
         vk::ImageView reactive = in.reactive;
         vk::Image reactive_image = in.reactive_image;
@@ -530,8 +570,11 @@ struct UpscaleCore::Impl {
         if (pool) {
             recorded[slice] = true;
         }
-        out = {vk::Image(image->image), *image->view,
-               sharpen_later ? std::max(sharpness, 0.0f) : 0.0f};
+        // PORT-PAD3: not a whole new Output: motion, motion_view and distance, set above, were emptied by it (recordings
+        // held zeros for both, and nobody after the upscale could read them).
+        out.image = vk::Image(image->image);
+        out.view = *image->view;
+        out.sharpness = sharpen_later ? std::max(sharpness, 0.0f) : 0.0f;
         return true;
     }
 };

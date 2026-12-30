@@ -133,7 +133,36 @@ inline bool Reprojection(const Camera& current, const Camera& previous, Mat4& ou
     if (!current.valid || !previous.valid || !Inverse(current.view, inv_view) ||
         !Inverse(current.proj, inv_proj))
         return false;
-    out = Mul(Mul(previous.proj, previous.view), Mul(inv_view, inv_proj));
+    // PORT-PAD3: a camera at rest moves nothing: exactly the identity (the products leave a drift that every frame of
+    // history adds up), and between two cameras the large world translations cancel in double, not in float.
+    if (current.view == previous.view && current.proj == previous.proj) {
+        out = Identity();
+        return true;
+    }
+    using Wide = std::array<double, 16>;
+    const auto wide = [](const Mat4& m) {
+        Wide r{};
+        for (int i = 0; i < 16; ++i) r[i] = m[i];
+        return r;
+    };
+    const auto mul = [](const Wide& a, const Wide& b) {
+        Wide r{};
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 4; ++j)
+                for (int k = 0; k < 4; ++k) r[i * 4 + j] += a[i * 4 + k] * b[k * 4 + j];
+        return r;
+    };
+    // The inverse of a rigid view exactly in double: R^T, -R^T t (IsView has checked it; anything else: the general one).
+    Wide back = wide(inv_view);
+    if (IsView(current.view)) {
+        const Wide v = wide(current.view);
+        back = {v[0], v[4], v[8], 0, v[1], v[5], v[9], 0, v[2], v[6], v[10], 0, 0, 0, 0, 1};
+        for (int i = 0; i < 3; ++i) {
+            back[i * 4 + 3] = -(back[i * 4] * v[3] + back[i * 4 + 1] * v[7] + back[i * 4 + 2] * v[11]);
+        }
+    }
+    const Wide all = mul(mul(wide(previous.proj), mul(wide(previous.view), back)), wide(inv_proj));
+    for (int i = 0; i < 16; ++i) out[i] = float(all[i]);
     return Finite(out);
 }
 

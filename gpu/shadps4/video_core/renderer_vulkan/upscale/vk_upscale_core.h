@@ -21,7 +21,8 @@ class GsrUpscaler;
 
 class UpscaleCore {
 public:
-    enum class Mode { Taau, Fsr3, Gsr2 };
+    /// PORT-PAD3 MotionOnly: the camera motion pass alone (Output::view stays null); the caller upscales itself.
+    enum class Mode { Taau, Fsr3, Gsr2, MotionOnly };
 
     struct Inputs {
         Mode mode = Mode::Taau;

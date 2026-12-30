@@ -7,8 +7,10 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include "common/types.h"
+#include "video_core/renderer_vulkan/scene_resolution.h"
 #include "video_core/renderer_vulkan/upscale/title_scene.h"
 #include "video_core/renderer_vulkan/upscale/vk_recorder.h"
 #include "video_core/renderer_vulkan/upscale/vk_upscale_core.h"
@@ -75,6 +77,12 @@ public:
         return span.ended;
     }
     [[nodiscard]] float MipBias() const;
+    /// PORT-PAD3: the camera motion pass is wanted also with SGSR 1, which needs none itself (frame generation).
+    void WantMotion(bool on) noexcept {
+        want_motion.store(on, std::memory_order_relaxed);
+    }
+    /// PORT-PAD3: the size the game's SMAA is drawn at when it is not its own; else empty.
+    [[nodiscard]] SceneResolution::Size SmaaSize() const;
     /// The display pass: a frame ends.
     void OnFrameStart();
 
@@ -92,6 +100,8 @@ private:
         vk::Image reduced_image{};   ///< for recordings
     };
     MaskViews PrepareMask(const Shader::Info& ps);
+    /// PORT-PAD3 SGSR 1 (host_shaders/sgsr1.comp): the reduced picture `in.color` straight into the game's.
+    void WriteSgsr1(const UpscaleCore::Inputs& in, VideoCore::ImageId scene_color, bool into_shown);
     void Record(const UpscaleCore::Inputs& in, const UpscaleCore::Output& out, vk::Image mask,
                 vk::Image written);
     void Snapshot();
@@ -122,6 +132,16 @@ private:
     int mode = 0, preset = 0, view_mode = 0;
     bool active = false, scene_started = false, done = false, reset = true, dispatched = false;
     VideoCore::ImageId tone_output{}; ///< AfterTone: the tone mapping is being drawn, the upscale follows it
+    // PORT-PAD3 SGSR 1 after the game's SMAA: tone_output waits for that pass, whose picture takes its place.
+    bool blend_drawn = false; ///< the SMAA blend pass is being drawn into tone_output
+    bool blend_seen = false;  ///< this frame has had that pass after the scene's end
+    bool blend_known = false; ///< and the last one
+    bool took_blend = false;  ///< the picture upscaled last was that pass's
+    std::atomic<bool> want_motion{false};
+    vk::UniqueDescriptorSetLayout sgsr_layout;
+    vk::UniquePipelineLayout sgsr_pipeline_layout;
+    vk::UniquePipeline sgsr_pipeline;
+    vk::UniqueSampler sgsr_sampler;
     bool upscaled_tone = false;       ///< what the history holds: after tone mapping, or before
     bool whole_frame = false; ///< no upscaler at work, the output below 1080p
     bool after_small = false; ///< past the upscale, the output below 1080p

@@ -18,7 +18,9 @@
 #include "shader_recompiler/info.h"
 #include "video_core/host_shaders/scene_sides_comp.h"
 #include "video_core/host_shaders/scene_write_comp.h"
+#include "video_core/host_shaders/sgsr1_comp.h"
 #include "video_core/host_shaders/upscale_reactive_comp.h"
+#include "video_core/renderer_vulkan/upscale/metaphor_scene.h"
 #include "video_core/renderer_vulkan/upscale/vk_upscale_core.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_object_motion.h"
@@ -32,6 +34,16 @@
 namespace Vulkan {
 
 namespace {
+/// PORT-PAD3 graphics.state sgsr_smaa, BB_SGSR_SMAA (bbport_live.h).
+enum SgsrSmaa : int { SmaaAfter = 0, SmaaBefore = 1, SmaaNone = 2 };
+int SgsrSmaaPlace() {
+    static const int started = [] {
+        const char* env = std::getenv("BB_SGSR_SMAA");
+        return env && env[0] >= '0' && env[0] <= '2' ? env[0] - '0' : int(SmaaBefore);
+    }();
+    const int live = BbLive::sgsr_smaa.load(std::memory_order_relaxed);
+    return live < 0 ? started : live;
+}
 /// scene_write.comp `light`: the linear luminance from which a texel counts as a light.
 constexpr float SceneLight = 3.0f;
 /// scene_write.comp `apart_from`: the squared distance of the two sides' squashed colours from which
@@ -114,6 +126,15 @@ TitleUpscaler::TitleUpscaler(const Instance& instance_, Scheduler& scheduler_,
          32, write_layout, write_pipeline_layout, write_pipeline);
     make(UPSCALE_REACTIVE_COMP, {eStorageImage, eStorageImage, eStorageImage}, 12,
          reactive_layout, reactive_pipeline_layout, reactive_pipeline);
+    make(SGSR1_COMP, {eCombinedImageSampler, eStorageImage}, 20, sgsr_layout, sgsr_pipeline_layout, sgsr_pipeline);
+    sgsr_sampler = Check(device.createSamplerUnique({
+        .magFilter = vk::Filter::eLinear,
+        .minFilter = vk::Filter::eLinear,
+        .mipmapMode = vk::SamplerMipmapMode::eNearest,
+        .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeW = vk::SamplerAddressMode::eClampToEdge,
+    }));
     make(SCENE_SIDES_COMP, {eSampledImage, eStorageImage}, 0, sides_layout, sides_pipeline_layout,
          sides_pipeline);
     std::printf("Scene: upscaling for %s by its passes (BB_SCENE_LOG=1 shows what is found)\n",
@@ -127,7 +148,14 @@ bool TitleUpscaler::RasterScaling() const noexcept {
 }
 
 bool TitleUpscaler::UpscaledFromSmaller() const noexcept {
+    // PORT-PAD3: SGSR 1 smooths nothing, so the game's SMAA is not left out after it (but by choice).
+    if (mode == BbSettings::UpscalerSgsr1 && !taa && SgsrSmaaPlace() != SmaaNone) return false;
     return active && done && from_smaller;
+}
+
+SceneResolution::Size TitleUpscaler::SmaaSize() const {
+    if (DrawnSmall()) return BbOutput::Drawn();
+    return tone_output && RasterScaling() ? scene_targets.Size() : SceneResolution::Size{};
 }
 
 // bbport: on a screen that is not 16:9 the picture that is shown has fewer points than the game's 1920x1080
@@ -146,7 +174,7 @@ float TitleUpscaler::MipBias() const {
     // (TAA draws at the output's own size: the textures' own levels are the right ones.)
     if (!active || done || taa) return 0.0f;
     const float ratio = std::log2(float(scene_targets.Size().width) / float(ShownWidth()));
-    if (mode == BbSettings::UpscalerGsr2) return ratio;
+    if (mode == BbSettings::UpscalerGsr2 || mode == BbSettings::UpscalerSgsr1) return ratio;
     return ratio - (mode == BbSettings::UpscalerTaa ? 0.5f : 1.0f);
 }
 
@@ -187,8 +215,24 @@ void TitleUpscaler::OnDraw(const Scene::Draw& draw, const Shader::Info* ps,
         scene_started = scene_started || !done;
         if (color) color_id = color;
     }
+    const bool sgsr = active && !taa && mode == BbSettings::UpscalerSgsr1; // PORT-PAD3
+    const bool blend = draw.ps_hash == Scene::MetaphorScene::SmaaPixel[2];
+    if (blend) blend_seen = true;
+    // PORT-PAD3 SGSR 1: a spatial upscaler wants a picture that is already anti-aliased, and it sharpens the steps SMAA
+    // looks for. So the tone mapping's output stays small until the SMAA blend pass has been drawn from it; the
+    // picture taken is then that pass's target. (Only when the frame before had the pass.)
+    if (tone_output && sgsr && !blend_drawn && blend_known && SgsrSmaaPlace() == SmaaBefore) {
+        if (!blend) return;
+        if (AfterTone(color)) {
+            tone_output = color;
+            blend_drawn = true;
+            return;
+        }
+        // (A target that cannot be taken: the upscale here, before the blend.)
+    }
     // bbport AfterTone: the tone mapping has been drawn (at the render size); this is the draw after it.
     if (tone_output) {
+        took_blend = std::exchange(blend_drawn, false);
         Run(nullptr, std::exchange(tone_output, {}));
         return;
     }
@@ -211,7 +255,7 @@ void TitleUpscaler::OnDraw(const Scene::Draw& draw, const Shader::Info* ps,
         }
         return;
     }
-    if (!taa && !snapshot_taken && BbSettings::Get().reactive && scene->IsBlendedScene(draw)) {
+    if (!taa && !sgsr && !snapshot_taken && BbSettings::Get().reactive && scene->IsBlendedScene(draw)) {
         Snapshot();
     }
     if (scene->Jitters(draw)) {
@@ -520,7 +564,9 @@ bool TitleUpscaler::AfterTone(VideoCore::ImageId output) {
     }();
     const int live = BbLive::scene_after_tone.load(std::memory_order_relaxed);
     // TAA always: at one size the tone mapped picture needs no mask.
-    if ((!taa && !(live < 0 ? started : live != 0)) || !output || !depth_id) {
+    // (PORT-PAD3 SGSR 1 too: its thresholds are for display values.)
+    const bool always = taa || mode == BbSettings::UpscalerSgsr1;
+    if ((!always && !(live < 0 ? started : live != 0)) || !output || !depth_id) {
         return false;
     }
     auto& image = texture_cache.GetImage(output);
@@ -611,6 +657,7 @@ void TitleUpscaler::Run(const Shader::Info* ps, VideoCore::ImageId tone) {
     const auto& settings = BbSettings::Get();
     in.mode = taa || mode == BbSettings::UpscalerTaa ? UpscaleCore::Mode::Taau
               : mode == BbSettings::UpscalerGsr2 ? UpscaleCore::Mode::Gsr2
+              : mode == BbSettings::UpscalerSgsr1 ? UpscaleCore::Mode::MotionOnly
                                                  : UpscaleCore::Mode::Fsr3;
     // TAA resolves at the size the scene is drawn at; an upscaler at the game's own, or (after the tone mapping, on a
     // screen of another shape) at the size that is shown.
@@ -647,7 +694,9 @@ void TitleUpscaler::Run(const Shader::Info* ps, VideoCore::ImageId tone) {
         const char* env = std::getenv("BB_SCENE_MOVED");
         return !env || env[0] != '0';
     }();
-    in.moved_guard = moved_guard;
+    const int fsr_test = BbLive::fsr_test.load(std::memory_order_relaxed); // PORT-PAD3 diagnosis
+    in.moved_guard = moved_guard && !(fsr_test & 4);
+    if (fsr_test & 8) in.reproject = Scene::Identity();
     in.sharpen_in_write = keep_alpha;
     if (object_motion && object_motion->Enabled() &&
         BbLive::object_motion.load(std::memory_order_relaxed) != 0) {
@@ -655,12 +704,33 @@ void TitleUpscaler::Run(const Shader::Info* ps, VideoCore::ImageId tone) {
         const vk::ImageView vectors = object_motion->PrepareRead(w, h, valid);
         if (valid) in.object_motion = vectors;
     }
-    if (!core) core = std::make_unique<UpscaleCore>(instance, scheduler);
+    const bool sgsr = in.mode == UpscaleCore::Mode::MotionOnly; // PORT-PAD3
+    const bool run_core = !sgsr || want_motion.load(std::memory_order_relaxed);
+    if (run_core && !core) core = std::make_unique<UpscaleCore>(instance, scheduler);
     UpscaleCore::Output out;
-    if (!core->Record(in, out)) {
+    if (run_core && !core->Record(in, out)) {
         // FSR 3.1 or GSR 2 cannot run: TAAU from the next frame.
         BbSettings::Get().upscaler = BbSettings::UpscalerTaa;
         reset = true;
+        return;
+    }
+
+    if (sgsr) { // PORT-PAD3: out.motion, motion_view and distance are there when WantMotion() asked
+        if (reduced && !keep_alpha) { // cannot be written: it resolves to the guest's size when read
+            reset = true;
+            return;
+        }
+        stage("upscaler SGSR 1");
+        if (reduced) WriteSgsr1(in, scene_color, into_shown); // (at the native size the picture is what it should be)
+        static u32 told_size = 0;
+        const u32 what = w << 14 | h << 2 | (SgsrSmaaPlace() == SmaaNone ? 2u : u32(took_blend));
+        if (std::exchange(told_size, what) != what) {
+            std::printf("Scene upscale: SGSR 1, %ux%u to %ux%u, SMAA %s, sharpness %.2f\n", w, h, out_w, out_h,
+                        SgsrSmaaPlace() == SmaaNone ? "left out" : took_blend ? "before it" : "after it",
+                        1.0f + 2.0f * std::min(in.sharpness, 1.0f));
+        }
+        reset = false;
+        dispatched = true;
         return;
     }
 
@@ -898,7 +968,52 @@ void TitleUpscaler::Run(const Shader::Info* ps, VideoCore::ImageId tone) {
     dispatched = true;
 }
 
+// PORT-PAD3
+void TitleUpscaler::WriteSgsr1(const UpscaleCore::Inputs& in, VideoCore::ImageId scene_color, bool into_shown) {
+    // (`in.color` was read before the native picture is said to be overwritten: that makes the proxy stale.)
+    auto& color = texture_cache.GetImage(scene_color);
+    vk::ImageView target;
+    if (into_shown) {
+        scene_targets.SetPhase(true);
+        VideoCore::ImageViewInfo info;
+        info.format = in.color_format;
+        target = scene_targets.Overwrite(scene_color, info).view;
+    } else {
+        scene_targets.NativeOverwrite(color);
+        runtime.Transit(&color, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
+                        vk::AccessFlagBits2::eShaderStorageWrite);
+        runtime.FlushBarriers();
+        target = View(scene_color, in.color_format, vk::ImageAspectFlagBits::eColor);
+    }
+    const auto cmd = scheduler.CommandBuffer();
+    Barrier(cmd);
+    const vk::DescriptorImageInfo source{.sampler = *sgsr_sampler,
+                                         .imageView = in.color,
+                                         .imageLayout = vk::ImageLayout::eGeneral};
+    const vk::DescriptorImageInfo written{.imageView = target, .imageLayout = vk::ImageLayout::eGeneral};
+    const std::array<vk::WriteDescriptorSet, 2> writes{{
+        {.dstBinding = 0,
+         .descriptorCount = 1,
+         .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+         .pImageInfo = &source},
+        {.dstBinding = 1,
+         .descriptorCount = 1,
+         .descriptorType = vk::DescriptorType::eStorageImage,
+         .pImageInfo = &written},
+    }};
+    // Sharpening off: 1, the filter alone; the settings' 0.5 is Qualcomm's own 2.
+    const std::array<float, 5> push{1.0f / float(in.width), 1.0f / float(in.height), float(in.width),
+                                    float(in.height), 1.0f + 2.0f * std::min(in.sharpness, 1.0f)};
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *sgsr_pipeline);
+    cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *sgsr_pipeline_layout, 0, writes);
+    cmd.pushConstants(*sgsr_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(push), push.data());
+    cmd.dispatch((in.out_width + 7) / 8, (in.out_height + 7) / 8, 1);
+    Barrier(cmd);
+}
+
 void TitleUpscaler::OnFrameStart() {
+    blend_known = std::exchange(blend_seen, false); // PORT-PAD3
+    blend_drawn = false;
     if (tone_output) { // (the tone mapping was the frame's last draw)
         tone_output = {};
         reset = true;
@@ -958,7 +1073,7 @@ void TitleUpscaler::OnFrameStart() {
     BbSettings::Get().active_render_width = size.width;
     BbSettings::Get().active_render_height = size.height;
     jitter = {};
-    if (active && settings.jitter) {
+    if (active && settings.jitter && (taa || mode != BbSettings::UpscalerSgsr1)) {
         const u32 phases = Scene::JitterPhases(size.width, taa ? size.width : ShownWidth());
         jitter_index = jitter_index % phases + 1;
         jitter = {Scene::Halton(jitter_index, 2) - 0.5f, Scene::Halton(jitter_index, 3) - 0.5f};
