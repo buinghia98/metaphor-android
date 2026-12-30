@@ -92,7 +92,9 @@ The patches in `gpu/patches/fsr-vulkan` go onto the `fsr-vulkan` submodule first
 
 ## Credits and licence
 
-By ducvd89 (ducvd89@gmail.com), built on [Bloodborne-Android](https://github.com/ducvd89/Bloodborne-Android). Based on bbport by deadinside28 — https://github.com/deadinside28/bloodborne_pc
+By ducvd89 (ducvd89@gmail.com), built on [Bloodborne-Android](https://github.com/ducvd89/Bloodborne-Android). 
+
+Thank for deadinside28 — https://github.com/deadinside28/bloodborne_pc
 
 Also uses [shadPS4](https://github.com/shadps4-emu/shadPS4), [FEX](https://github.com/FEX-Emu/FEX), [LLVM](https://llvm.org), [Mesa](https://gitlab.freedesktop.org/mesa/mesa) Turnip in [StevenMXZ's build](https://github.com/StevenMXZ/Adreno-Tools-Drivers), [libadrenotools](https://github.com/bylaws/libadrenotools), [Snapdragon GSR](https://github.com/SnapdragonStudios/snapdragon-gsr), [AMD FidelityFX](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), lsfg-vk, ps4-pkg-tools and the MAKO-FG model. The full list with licences is in the app under Licenses, in [NOTICE](NOTICE) and in [THIRD_PARTY_LICENSES.txt](tools/android/frontend/THIRD_PARTY_LICENSES.txt).
 
