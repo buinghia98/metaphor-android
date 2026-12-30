@@ -118,6 +118,8 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
             instance, scheduler, texture_cache, runtime, *scene_targets,
             std::make_unique<Scene::MetaphorScene>());
         title_upscaler->SetObjectMotion(object_motion.get());
+        native_fg = std::make_unique<NativeFg>(instance, scheduler, texture_cache, runtime, *scene_targets);
+        title_upscaler->SetNativeFg(native_fg.get()); // PORT-PAD3
     }
     scheduler.EnableTimeline();
     submit_pace = SubmitPace::Pace{SubmitPace::Settings::From(
@@ -835,7 +837,14 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
                               : 0.0f};
     draw.viewport_x_sign = viewport.xscale < 0.0f ? -1.0f : 1.0f;
     draw.viewport_y_sign = viewport.yscale < 0.0f ? -1.0f : 1.0f;
+    // PORT-PAD3: an upscaler that needs no vectors (SGSR 1, where there is one) makes them for the frame generation.
+    [](auto& upscaler) {
+        if constexpr (requires { upscaler.WantMotion(true); }) upscaler.WantMotion(NativeFg::Wanted());
+    }(*title_upscaler);
     title_upscaler->OnDraw(draw, ps, color, depth);
+    if (NativeFg::Wanted() && title_upscaler->AfterSceneEnd()) { // PORT-PAD3
+        native_fg->OnDraw(draw, color, true, Draws2D(pipeline));
+    }
 }
 
 void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {

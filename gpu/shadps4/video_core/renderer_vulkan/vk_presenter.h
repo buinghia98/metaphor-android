@@ -46,6 +46,7 @@ struct Frame {
     u64 ready_tick;
     bool is_hdr{false};
     u8 id{};
+    Frame* generated{}; ///< PORT-PAD3 Native FG: the frame to show before this one, owned by it
     u64 latency_id{}; ///< bbport: BB_LSFG_LATENCY record of the game frame (vk_frame_latency.h), 0: none
 };
 
@@ -143,6 +144,14 @@ private:
     /// hands them to the app in order, spaced. False: not done (frame generation failed), present
     /// the frame as usual.
     bool PresentWithLsfg(Frame* frame, u64 latency_id, const BbFramegen::Decision& decision);
+    /// PORT-PAD3 Native FG: as PresentWithLsfg, with the generated frame PrepareFrame made (Frame::generated).
+    void PresentWithNativeFg(Frame* frame, const BbFramegen::Decision& decision);
+    /// Follows NativeFg::Wanted(): Bloodframe goes and comes back with it.
+    void PollNativeFg();
+    /// The multiplier of what runs: 0 for none.
+    u32 FrameGenMultiplier() const {
+        return native_fg_on ? 2 : lsfg ? lsfg->Multiplier() : 0;
+    }
     /// What this real frame gets (bb_framegen_pace.h), with the movie and rate transitions logged.
     BbFramegen::Decision PaceLsfg();
     /// The flow-scale guard for a frame that was generated for; may start the framegen again.
@@ -192,6 +201,7 @@ private:
     BbLsfgState::State lsfg_requested; ///< what the state file last asked for
     BbLsfgState::Watcher lsfg_watch;
     std::unique_ptr<Lsfg> lsfg; ///< null: off, or it could not start / failed
+    bool native_fg_on = false; ///< PORT-PAD3: Native FG is the engine (then lsfg is null)
     bool lsfg_paused = false; ///< bbport: frame generation paused while a movie plays (PollLsfgState)
     BbFramegen::Pacer lsfg_pacer;
     BbFramegen::Guard lsfg_guard;

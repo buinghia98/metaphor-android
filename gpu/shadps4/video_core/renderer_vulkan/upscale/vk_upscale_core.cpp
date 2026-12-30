@@ -530,8 +530,11 @@ struct UpscaleCore::Impl {
         if (pool) {
             recorded[slice] = true;
         }
-        out = {vk::Image(image->image), *image->view,
-               sharpen_later ? std::max(sharpness, 0.0f) : 0.0f};
+        // PORT-PAD3: not a whole new Output: motion, motion_view and distance, set above, were emptied by it (recordings
+        // held zeros for both, and nobody after the upscale could read them).
+        out.image = vk::Image(image->image);
+        out.view = *image->view;
+        out.sharpness = sharpen_later ? std::max(sharpness, 0.0f) : 0.0f;
         return true;
     }
 };

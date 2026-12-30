@@ -96,6 +96,13 @@ bool ApplyByHand(const std::string& key, const std::string& value) {
         scene_prepass = number;
     } else if (key == "scene_mip_bias") {
         scene_mip_bias = number;
+    } else if (key == "native_fg") { // PORT-PAD3
+        native_fg = number;
+    } else if (key == "native_fg_ui") {
+        native_fg_ui = number;
+    } else if (key == "native_fg_view" || key == "native_fg_rules") {
+        const int chosen = value.empty() ? -1 : std::atoi(value.c_str());
+        (key == "native_fg_view" ? native_fg_view : native_fg_rules) = chosen >= 0 && chosen < 64 ? chosen : -1;
     } else if (key == "object_motion") {
         object_motion = number;
     } else if (key == "hidden_cull") {
