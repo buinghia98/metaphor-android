@@ -217,6 +217,8 @@ private:
     /// vertex stage `vs` (user data current) has a bone palette (RefreshGraphicsKey).
     static bool MotionPossible(const AmdGpu::Regs& regs, u32 num_bound);
     static bool MotionWanted(const Shader::Info* vs);
+    /// PORT-PAD3: a word in the scene that gets vectors (ObjectMotion::WordsWanted). `fs`: the draw's pixel program.
+    static bool WordsMotion(const AmdGpu::Regs& regs, u32 num_bound, const Shader::Info* fs);
 
     /// bbport BB_PIPELINE_MEMO (upstream 0.8, from bine): direct draws' selections by the key of
     /// their registers, reused while their programs and specializations still hold

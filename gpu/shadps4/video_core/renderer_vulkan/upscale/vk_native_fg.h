@@ -47,13 +47,15 @@ public:
     [[nodiscard]] static bool WritesReal() noexcept;
 
     struct SceneInputs {
-        vk::ImageView depth;  ///< depth aspect, render size, General
+        vk::ImageView depth;  ///< depth aspect (or R32F: with the scene's words in it), render size, General
         vk::ImageView motion; ///< RG16F, previous minus current in render pixels, jitter left out; null: none
         u32 width = 0, height = 0;
         bool reversed = false; ///< the nearer surface has the larger depth
         bool cut = false;      ///< the last frame says nothing about this one
     };
     void OnScene(const SceneInputs& in);
+    /// A word in the scene drawn with vectors (ObjectMotion::WordsWanted): counted for the log.
+    void NoteWord() noexcept;
     /// A draw whose targets are resolved. `after_scene`: the scene has ended; `interface`: a 2D draw.
     /// `box`: what an interface draw covers of 1920x1080, when it is known.
     void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,

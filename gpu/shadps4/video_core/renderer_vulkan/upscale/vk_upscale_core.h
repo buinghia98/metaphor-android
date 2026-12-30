@@ -47,6 +47,7 @@ public:
         bool moved_guard = false;
         /// The G-buffer's motion vectors of what moves (RGBA32F, render size: previous minus
         /// current in pixels, valid, depth); null: the camera's motion alone.
+        bool words = false; ///< PORT-PAD3: object_motion holds words (ObjectMotion::WordsWanted)
         vk::ImageView object_motion{};
         /// TAA: the output is the render size (taau.comp's narrower filter and stricter reveal).
         bool taa = false;
@@ -61,6 +62,7 @@ public:
         float sharpness = 0.0f; ///< still to be applied (Inputs::sharpen_in_write)
         vk::Image motion, distance; ///< what the upscaler was given (General), for recordings
         vk::ImageView motion_view;  ///< and for the mask step's coverage
+        vk::ImageView depth_view;   ///< PORT-PAD3: with Inputs::words and forward depth, the depth with the words in it
     };
 
     UpscaleCore(const Instance& instance, Scheduler& scheduler);

@@ -16,8 +16,11 @@ int main(int argc, char** argv) {
     MotionVectors::params_address = 0x10000;
     MotionVectors::positions_address = 0x20000;
     for (bool vertex : {true, false}) {
-        for (bool motion : {false, true}) {
+        for (int variant : {0, 1, 2}) { // 2, PORT-PAD3: a word in the scene (MotionVectors::Words)
+            const bool motion = variant != 0;
+            if (vertex && variant == 2) continue;
             Info info{};
+            if (variant == 2) info.pgm_hash = 0xaef547b4;
             info.hw_stage = vertex ? HwStage::Vertex : HwStage::Fragment;
             info.sw_stage = vertex ? SwStage::Vertex : SwStage::Fragment;
             RuntimeInfo runtime{};
@@ -53,7 +56,7 @@ int main(int argc, char** argv) {
             Backend::Bindings bindings{};
             const auto code = Backend::SPIRV::EmitSPIRV(profile, runtime, program, bindings);
             const auto path = dir / (std::string(vertex ? "vertex" : "fragment") +
-                                      (motion ? "-motion.spv" : "-plain.spv"));
+                                      (variant == 2 ? "-words.spv" : motion ? "-motion.spv" : "-plain.spv"));
             std::ofstream out(path, std::ios::binary);
             out.write(reinterpret_cast<const char*>(code.data()), code.size() * sizeof(u32));
             if (!out) { return 1; }

@@ -185,6 +185,22 @@ static void EmitFragmentMotion(EmitContext& ctx) {
     // written. Preserve depth so the compose pass can reject an occluded vector.
     const Id depth = ctx.OpCompositeExtract(f32_type,
                                             ctx.OpLoad(ctx.F32[4], ctx.frag_coord), 2u);
+    if (MotionVectors::Words(ctx.info.pgm_hash)) { // PORT-PAD3
+        const auto& color = ctx.frag_outputs[0];
+        const Id one = ctx.Constant(f32_type, 1.0f), half = ctx.Constant(f32_type, 0.5f);
+        Id covered = one;
+        if (Sirit::ValidId(color.id) && color.num_components == 4) {
+            const Id alpha = ctx.OpLoad(f32_type, ctx.OpAccessChain(ctx.output_f32, color.id, ctx.ConstU32(3u)));
+            covered = ctx.OpSelect(f32_type, ctx.OpFOrdGreaterThanEqual(ctx.U1[1], alpha, half), one, zero);
+        }
+        const Id known = ctx.OpFOrdGreaterThan(ctx.U1[1], valid, half);
+        const Id none = ctx.Constant(f32_type, MotionVectors::NoVector);
+        ctx.OpStore(ctx.motion_frag_out,
+                    ctx.OpCompositeConstruct(ctx.F32[4], std::array<Id, 4>{
+                        ctx.OpSelect(f32_type, known, dx, none), ctx.OpSelect(f32_type, known, dy, none),
+                        ctx.OpFNegate(f32_type, depth), covered}));
+        return;
+    }
     ctx.OpStore(ctx.motion_frag_out,
                 ctx.OpCompositeConstruct(ctx.F32[4], std::array<Id, 4>{
                     ctx.OpSelect(f32_type, front, dx, zero),

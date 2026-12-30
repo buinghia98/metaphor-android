@@ -466,7 +466,7 @@ struct UpscaleCore::Impl {
             push.ndc_sign[0] = in.ndc_sign[0];
             push.ndc_sign[1] = in.ndc_sign[1];
             push.reversed = range.reversed;
-            push.objects = in.object_motion ? 1u : 0u;
+            push.objects = in.object_motion ? (in.words ? 3u : 1u) : 0u;
             Dispatch(cmd, motion_pass,
                      {in.depth, in.object_motion ? in.object_motion : in.depth},
                      {*motion.view, *distance.view, *depth01.view},
@@ -478,6 +478,7 @@ struct UpscaleCore::Impl {
             out.motion = vk::Image(motion.image);
             out.motion_view = *motion.view;
             out.distance = vk::Image(distance.image);
+            if (in.object_motion && in.words && !range.reversed) out.depth_view = *depth01.view;
             previous_jitter = in.jitter;
             keep_valid = false;
             fresh = true; // an upscaler chosen next starts anew

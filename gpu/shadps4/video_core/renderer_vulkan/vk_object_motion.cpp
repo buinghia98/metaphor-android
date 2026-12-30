@@ -2,20 +2,25 @@
 #include "bbport_title.h"
 #include "video_core/renderer_vulkan/vk_object_motion.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 #include <vk_mem_alloc.h>
+#include "bbport_live.h"
 #include "bbport_settings.h"
 #include "bbport_toggles.h"
 #include "shader_recompiler/runtime_info.h"
+#include "video_core/renderer_vulkan/upscale/vk_native_fg.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
 namespace Vulkan {
 
 namespace {
+
+std::atomic<bool> words_possible{false}; ///< on, and its attachment can blend
 
 bool CreateBuffer(const Instance& instance, vk::DeviceSize size, bool host, vk::Buffer& buffer,
                   VmaAllocation& allocation, void** mapped, u64& address) {
@@ -49,6 +54,17 @@ bool CreateBuffer(const Instance& instance, vk::DeviceSize size, bool host, vk::
 }
 
 } // namespace
+
+bool ObjectMotion::WordsWanted() noexcept {
+    static const int started = [] {
+        const char* env = std::getenv("BB_NATIVE_FG_WORDS");
+        return env ? std::atoi(env) : 0;
+    }();
+    const int live = BbLive::native_fg_words.load(std::memory_order_relaxed);
+    return (live < 0 ? started : live) > 0 && words_possible.load(std::memory_order_relaxed) &&
+           NativeFg::Wanted() && BbSettings::Get().upscaler == BbSettings::UpscalerSgsr1 &&
+           BbLive::object_motion.load(std::memory_order_relaxed) != 0;
+}
 
 ObjectMotion::ObjectMotion(const Instance& instance_, Scheduler& scheduler_)
     : instance{instance_}, scheduler{scheduler_} {
@@ -86,6 +102,9 @@ ObjectMotion::ObjectMotion(const Instance& instance_, Scheduler& scheduler_)
     Shader::MotionVectors::params_address = params_address;
     Shader::MotionVectors::positions_address = positions_address;
     enabled = true;
+    words_possible = !title_is_bloodborne() &&
+                     instance.IsFormatSupported(vk::Format::eR32G32B32A32Sfloat,
+                                                vk::FormatFeatureFlagBits2::eColorAttachmentBlend);
     history.diagnose = BbStats::enabled;
     std::printf("Object motion: on (%u vertices per frame)\n", PositionsPerFrame);
 }

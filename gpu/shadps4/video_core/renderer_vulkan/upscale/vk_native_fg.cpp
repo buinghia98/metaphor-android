@@ -168,6 +168,7 @@ struct NativeFg::Impl {
     u32 stat_next = 0;
     double cover_sum = 0.0, cover_max = 0.0, curve_off = 0.0;
     u32 cover_count = 0;
+    u32 words = 0; ///< words drawn with vectors since the last line in the log
 
     vk::UniqueQueryPool times;
     double period_ms = 0.0;
@@ -850,6 +851,7 @@ struct NativeFg::Impl {
                 std::printf("; interface %.1f %% of the picture (most %.1f), curve %.3f off by %.2f",
                             100.0 * cover_sum / cover_count, 100.0 * cover_max, double(curve), curve_off);
             }
+            if (words) std::printf("; %u words drawn with vectors", words);
             std::printf("\n");
             if (times) {
                 const auto ms = [&](u32 m) { return time_count[m] ? time_sum[m] / time_count[m] : 0.0; };
@@ -864,6 +866,7 @@ struct NativeFg::Impl {
         time_count = {};
         cover_sum = cover_max = 0.0;
         cover_count = 0;
+        words = 0;
     }
 };
 
@@ -895,6 +898,10 @@ NativeFg::~NativeFg() = default;
 
 void NativeFg::OnScene(const SceneInputs& in) {
     if (Wanted() && feeding.load(std::memory_order_relaxed)) impl->OnScene(in);
+}
+
+void NativeFg::NoteWord() noexcept {
+    ++impl->words;
 }
 
 bool NativeFg::WantsBox() const noexcept {

@@ -26,6 +26,7 @@
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_object_motion.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 
 namespace Vulkan {
@@ -293,6 +294,14 @@ bool PipelineCache::MotionPossible(const Regs& regs, u32 num_bound) {
            regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs;
 }
 
+bool PipelineCache::WordsMotion(const Regs& regs, u32 num_bound, const Shader::Info* fs) {
+    return num_bound == 1 && fs && Shader::MotionVectors::Words(fs->pgm_hash) && ObjectMotion::WordsWanted() &&
+           Shader::MotionVectors::positions_address != 0 &&
+           !regs.color_buffers[Shader::MotionVectors::Output] && regs.depth_buffer.DepthValid() &&
+           regs.depth_buffer.NumSamples() == 1 && !regs.IsClipDisabled() &&
+           regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs;
+}
+
 bool PipelineCache::MotionWanted(const Shader::Info* vs) {
     // BB_OBJECT_MOTION_ALL=1: the old broad selection, for visual A/B tests.
     static const bool all_motion = [] {
@@ -427,8 +436,10 @@ const GraphicsPipeline* PipelineCache::TryRememberedSelection() {
         program.last_used = s.perm;
     }
     const auto vs = std::ranges::find(r.stages, SwStage::Vertex, &RememberedSelection::Stage::sw);
-    const bool motion = MotionPossible(regs, num_bound) &&
-                        MotionWanted(vs != r.stages.end() ? &vs->program->info : nullptr);
+    const auto fs = std::ranges::find(r.stages, SwStage::Fragment, &RememberedSelection::Stage::sw);
+    const bool motion = (MotionPossible(regs, num_bound) &&
+                         MotionWanted(vs != r.stages.end() ? &vs->program->info : nullptr)) ||
+                        WordsMotion(regs, num_bound, fs != r.stages.end() ? &fs->program->info : nullptr);
     reason = 6;
     if (motion != r.motion) {
         return forget();

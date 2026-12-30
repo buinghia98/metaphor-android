@@ -94,6 +94,13 @@ struct MotionVectors {
     /// Upstream 0.8's per-instance table, named by translator v2's motion code; that code is not
     /// used here (a v2 module never writes motion vectors).
     static constexpr u32 FlagInstanceTable = 4;
+    /// PORT-PAD3: pixel programs of words that float in Metaphor's scene ("MUMBLE", "PSST"): blended, without depth.
+    /// Their motion variant writes (vector, minus their own depth, covered), blended by `covered`: a pixel that
+    /// is less than half covered keeps what is there (EmitFragmentMotion, scene_motion.comp).
+    static constexpr bool Words(u64 pixel_program) {
+        return pixel_program == 0xaef547b4 || pixel_program == 0x76b48a08;
+    }
+    static constexpr float NoVector = 1e6f; ///< in place of a word's vector: none is known
     static constexpr u64 TableOffset = u64(1 + 4 * 8192) * 32;
 };
 

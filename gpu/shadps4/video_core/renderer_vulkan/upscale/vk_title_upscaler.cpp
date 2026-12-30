@@ -717,6 +717,7 @@ void TitleUpscaler::Run(const Shader::Info* ps, VideoCore::ImageId tone) {
         bool valid = false;
         const vk::ImageView vectors = object_motion->PrepareRead(w, h, valid);
         if (valid) in.object_motion = vectors;
+        in.words = valid && ObjectMotion::WordsWanted() && in.mode == UpscaleCore::Mode::MotionOnly; // PORT-PAD3
     }
     const bool sgsr = in.mode == UpscaleCore::Mode::MotionOnly; // PORT-PAD3
     const bool run_core = !sgsr || want_motion.load(std::memory_order_relaxed);
@@ -729,7 +730,7 @@ void TitleUpscaler::Run(const Shader::Info* ps, VideoCore::ImageId tone) {
         return;
     }
     if (native_fg) { // PORT-PAD3
-        native_fg->OnScene({.depth = in.depth,
+        native_fg->OnScene({.depth = out.depth_view ? out.depth_view : in.depth,
                             .motion = out.motion_view,
                             .width = w,
                             .height = h,

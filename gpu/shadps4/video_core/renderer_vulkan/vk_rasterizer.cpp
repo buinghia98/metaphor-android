@@ -794,6 +794,15 @@ VideoCore::ImageId Rasterizer::FindTargetMemoized(VideoCore::TextureCache::Image
     return image_id;
 }
 
+// PORT-PAD3: a word in the scene with the attachment for vectors (PipelineCache::WordsMotion) is still a draw into the
+// game's one target, nothing of the G-buffer.
+static bool WordWithVectors(const GraphicsPipelineKey& key) {
+    return key.motion_vectors && key.blend_controls[Shader::MotionVectors::Output].enable;
+}
+static u32 GameTargets(const GraphicsPipelineKey& key) {
+    return WordWithVectors(key) ? 1u : u32(key.num_color_attachments);
+}
+
 bool Rasterizer::RasterScaling() const {
     // bbport: one upscaler decides. Bloodborne's says yes whenever the targets are reduced and
     // its own pass has not run, which for another title is always: every pass after the title's
@@ -812,7 +821,7 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
     const Shader::Info* ps =
         key.mrt_mask ? &pipeline->GetStage(Shader::SwStage::Fragment) : nullptr;
     draw.ps_hash = ps ? ps->pgm_hash : 0;
-    draw.color_targets = std::popcount(key.mrt_mask);
+    draw.color_targets = WordWithVectors(key) ? 1u : u32(std::popcount(key.mrt_mask)); // PORT-PAD3
     draw.elements = elements;
     draw.instances = instances;
     if (color) {
@@ -1872,7 +1881,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (SkippedShader(pipeline->GetStages()[u32(Shader::SwStage::Fragment)])) [[unlikely]] {
         return;
     }
-    if (hidden_cull && HiddenCull::On() && pipeline->GetGraphicsKey().num_color_attachments < 4) {
+    if (hidden_cull && HiddenCull::On() && GameTargets(pipeline->GetGraphicsKey()) < 4) {
         hidden_cull->GBufferDone(); // bbport BB_HIDDEN_CULL: the depth's picture
     }
     if (DrawPipe::OnStageB()) {
@@ -2326,7 +2335,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (PipeStats::On()) [[unlikely]] {
         PipeStats::Draw(*pipeline, scheduler.BindEpoch());
     }
-    if (PassProbe::Enabled() && pipeline->GetGraphicsKey().num_color_attachments >= 4)
+    if (PassProbe::Enabled() && GameTargets(pipeline->GetGraphicsKey()) >= 4)
         [[unlikely]] {
         ProbeDraw(pipeline, num_indices, handle, is_indexed);
     }
@@ -2361,7 +2370,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     }
     const bool bind = records && !sorting && BindNeeded(handle);
     int hidden_query = -1; // bbport BB_OCCLUSION_STATS
-    if (OcclusionStats::On() && records && pipeline->GetGraphicsKey().num_color_attachments >= 4)
+    if (OcclusionStats::On() && records && GameTargets(pipeline->GetGraphicsKey()) >= 4)
         [[unlikely]] {
         if (!occlusion_stats) {
             occlusion_stats = std::make_unique<OcclusionStats>(instance, scheduler);
@@ -2525,7 +2534,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
 
 bool Rasterizer::SortEligible(const GraphicsPipeline* pipeline, const RenderState& state) {
     const auto& key = pipeline->GetGraphicsKey();
-    if (key.num_color_attachments < 4) {
+    if (GameTargets(key) < 4) {
         return false; // only the G-buffer (not counted)
     }
     const auto bar = [&](SortBar why) {
@@ -2950,7 +2959,7 @@ void Rasterizer::WatchTransform(const GraphicsPipeline* pipeline, u32 index_offs
     // matrix (as in SimplerIndices).
     const auto& regs = Regs();
     const auto& vs = pipeline->GetStage(Shader::SwStage::Vertex);
-    if (regs.num_indices < 96 || pipeline->GetGraphicsKey().num_color_attachments < 4 || vs.UserData().size() < 8) {
+    if (regs.num_indices < 96 || GameTargets(pipeline->GetGraphicsKey()) < 4 || vs.UserData().size() < 8) {
         return;
     }
     AmdGpu::Buffer constants;
@@ -2987,7 +2996,7 @@ u32 Rasterizer::SimplerIndices(const GraphicsPipeline* pipeline, const RenderSta
     const bool sorting = !shadow && MeshLod::DrawSort() == 1;
     const bool probing = !shadow && PassProbe::Enabled();
     // bbport BB_HIDDEN_CULL: G-buffer draws behind the frame's cover are left out (vk_hidden_cull.h).
-    const bool hiding = hidden_cull && HiddenCull::On() && !shadow && key.num_color_attachments >= 4;
+    const bool hiding = hidden_cull && HiddenCull::On() && !shadow && GameTargets(key) >= 4;
     if (!lists && !MeshLod::CullOn() && !clusters && !sorting && !probing && !hiding) {
         return 0; // (no proof of the position for a draw nothing is done with: it costs time)
     }
@@ -3066,7 +3075,7 @@ u32 Rasterizer::SimplerIndices(const GraphicsPipeline* pipeline, const RenderSta
     draw.half_height = std::fabs(regs.viewports[0].yscale) * target_scale[1];
     draw.minus_w_near = regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW;
     draw.depth_clip = key.depth_clip_enable;
-    draw.builds = key.num_color_attachments >= 4; // the G-buffer
+    draw.builds = GameTargets(key) >= 4; // the G-buffer
     draw.shadow = shadow;
     if (!shadow && MeshLod::CameraOn() && vs.UserData().size() >= 8) {
         // The transform constants every vertex program of the toolkit takes at s4 begin with
@@ -6281,6 +6290,7 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     // bbport: object motion vector attachment of G-buffer pipelines.
     if (key.motion_vectors) {
         object_motion->Attach(state, state.width, state.height);
+        if (native_fg && WordWithVectors(key)) native_fg->NoteWord(); // PORT-PAD3
     }
     return state;
 }
@@ -7059,7 +7069,7 @@ void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool
     UpdateColorBlendingState(pipeline);
 
     auto& dynamic_state = scheduler.GetDynamicState();
-    if (PassProbe::Enabled() && pipeline->GetGraphicsKey().num_color_attachments >= 4) {
+    if (PassProbe::Enabled() && GameTargets(pipeline->GetGraphicsKey()) >= 4) {
         PassProbe::Apply(dynamic_state, instance.IsDynamicColorWriteMaskSupported());
     }
     dynamic_state.CommitWith(instance.IsDepthBoundsSupported(),

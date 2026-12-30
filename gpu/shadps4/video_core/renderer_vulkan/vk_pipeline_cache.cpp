@@ -1927,6 +1927,11 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         if (sel.motion && !RefreshGraphicsStages(sel)) {
             return false;
         }
+    } else if (WordsMotion(regs, num_bound, sel.infos[static_cast<u32>(Shader::SwStage::Fragment)])) { // PORT-PAD3
+        sel.motion = true;
+        if (!RefreshGraphicsStages(sel)) {
+            return false;
+        }
     }
 
     // Second pass to mask out render targets not written by shader and fill remaining info
@@ -1983,6 +1988,21 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         key.write_masks[mv] = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
                               vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
         key.color_samples[mv] = 1;
+        if (const auto* fs = sel.infos[static_cast<u32>(Shader::SwStage::Fragment)];
+            fs && Shader::MotionVectors::Words(fs->pgm_hash)) { // PORT-PAD3: only where the word covers
+            using Blend = AmdGpu::BlendControl;
+            auto& blend = key.blend_controls[mv];
+            blend.color_src_factor = Blend::BlendFactor::SrcAlpha;
+            blend.color_dst_factor = Blend::BlendFactor::OneMinusSrcAlpha;
+            blend.color_func = Blend::BlendFunc::Add;
+            blend.alpha_src_factor = Blend::BlendFactor::Zero;
+            blend.alpha_dst_factor = Blend::BlendFactor::One;
+            blend.alpha_func = Blend::BlendFunc::Add;
+            blend.separate_alpha_blend = 1;
+            blend.enable = 1;
+            // Its alpha is written: else GraphicsPipeline takes it as 1 (has_alpha_masked_out) and all is covered.
+            key.cb_shader_mask.raw |= 0xfu << (4 * mv);
+        }
     }
 
     // Force all color samples to match depth samples to avoid unsupported MSAA configuration

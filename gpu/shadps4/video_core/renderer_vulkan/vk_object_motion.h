@@ -29,6 +29,10 @@ public:
         return enabled;
     }
 
+    /// PORT-PAD3 graphics.state native_fg_words, BB_NATIVE_FG_WORDS: words in the scene get vectors and their own
+    /// depth, for the frame generation after SGSR 1 (Shader::MotionVectors::Words). Any thread.
+    [[nodiscard]] static bool WordsWanted() noexcept;
+
     using DrawInfo = Motion::Draw;
     u32 PrepareDraw(const DrawInfo& draw, Motion::Anchor anchor = {});
     /// Small skeletons: whether the bone palette changed (Motion::History::Moving).

@@ -20,7 +20,7 @@ layout(push_constant) uniform Params {
     vec2 jitter;     // render pixels, the viewport's shift
     vec2 ndc_sign;   // signs of the viewport's x and y scale
     uint reversed;
-    uint objects;
+    uint objects;    // 1: object_tex is bound, 2: words in it (PORT-PAD3)
 };
 
 const float FAR = 60000.0; // as far as a half float goes
@@ -28,7 +28,10 @@ const float FAR = 60000.0; // as far as a half float goes
 void main() {
     const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(vec2(p), size))) return;
-    const float depth = texelFetch(depth_tex, p, 0).r;
+    // A word in the scene (PORT-PAD3): it wrote no depth, but minus its own beside its vector (EmitFragmentMotion).
+    const vec4 own = objects != 0u ? texelFetch(object_tex, p, 0) : vec4(0.0);
+    const bool word = (objects & 2u) != 0u && own.b < 0.0;
+    const float depth = word ? -own.b : texelFetch(depth_tex, p, 0).r;
     const float ndc_z = (depth - depth_map.y) / depth_map.x;
     const vec2 uv = (vec2(p) + 0.5 - jitter) / size;
     const vec4 ndc = vec4((uv * 2.0 - 1.0) * ndc_sign, ndc_z, 1.0);
@@ -43,9 +46,11 @@ void main() {
         motion = (prev_uv - uv) * size;
         expected = min(prev.w * distance_now, FAR);
     }
-    if (objects != 0u) {
+    if (word) {
+        // Its own vector (it may follow a walker) unless that is another word's: then far from the camera's.
+        if (all(lessThan(abs(own.rg - motion), vec2(16.0)))) motion = own.rg;
+    } else if (objects != 0u) {
         // A pixel a later draw covered without a vector has another depth than the vector's.
-        const vec4 own = texelFetch(object_tex, p, 0);
         const float tolerance = max(2e-7, abs(base) * 0.01);
         if (own.b > 0.99 && abs(own.a - depth) < tolerance && !any(isnan(own.rg)) &&
             !any(isinf(own.rg))) {

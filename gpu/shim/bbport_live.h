@@ -99,6 +99,9 @@ inline std::atomic<int> native_fg{-1};
 inline std::atomic<int> native_fg_ui{-1};
 inline std::atomic<int> native_fg_view{-1};
 inline std::atomic<int> native_fg_rules{-1};
+/// Words floating in the scene move by their own depth in the generated frame (SGSR 1 and object motion only).
+/// -1: BB_NATIVE_FG_WORDS (off).
+inline std::atomic<int> native_fg_words{-1};
 /// By hand, to look: how many interface draws count as scene (-1: the rule in vk_native_fg.cpp).
 inline std::atomic<int> native_fg_skip{-1};
 
