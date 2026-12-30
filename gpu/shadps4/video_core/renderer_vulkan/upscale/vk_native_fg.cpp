@@ -318,7 +318,7 @@ struct NativeFg::Impl {
         stats.words = static_cast<u32*>(made.pMappedData);
         std::memset(stats.words, 0, info.size);
         Make(unused, vk::Format::eR8G8B8A8Unorm, 1, 1);
-        if (timed) {
+        if (timed && instance.IsHostQueryResetSupported()) {
             times = Check(device.createQueryPoolUnique(
                 {.queryType = vk::QueryType::eTimestamp, .queryCount = TimeSlices * TimeMarks}));
             period_ms = instance.GetPhysicalDevice().getProperties().limits.timestampPeriod * 1e-6;
@@ -331,7 +331,7 @@ struct NativeFg::Impl {
         }
         ready = true;
         std::printf("Native FG: ready (image atomics tested; rules %d, interface apart %d, times %d)\n",
-                    rules_started, interface_started, int(timed));
+                    rules_started, interface_started, int(bool(times)));
         std::fflush(stdout);
         return true;
     }
