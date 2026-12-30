@@ -50,7 +50,7 @@ An unofficial port of the PS4 version (CUSA47038, update 1.09). The game's CPU i
 
 - **Output resolution**: native fills your screen, whatever its shape. Menus keep their proportions and videos stay 16:9. The default is 1080p.
 - **Graphics options** that apply while you play: render resolution, upscaler (TAA upscaling, GSR 2 or FSR 3.1), SMAA or TAA, sharpening, textures, effects, distant models and the FPS limit.
-- **Frame generation**: Bloodframe, with your own `Lossless.dll`. Experimental.
+- **Frame generation**: Bloodframe, with your own `Lossless.dll`. Without it, framegen will run on Mako-FG.
 - **Button pictures** in PlayStation, Xbox or Nintendo style, changed while you play.
 - **Day-by-day guide** on the second screen or over the game. It follows the game's date. **Prepare the day guide** downloads [PowerPyx's walkthrough](https://www.powerpyx.com/metaphor-refantazio-100-walkthrough/) and keeps it on your device only; or import your own. None is included.
 - **Battle guide**: the enemies you face, read from your own game.
