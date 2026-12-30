@@ -801,7 +801,8 @@ bool Rasterizer::RasterScaling() const {
     return title_upscaler ? title_upscaler->RasterScaling() : upscaler->RasterScaling();
 }
 
-void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 instances) {
+void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 instances, bool is_indexed,
+                           u32 index_offset) {
     const auto& regs = Regs();
     const auto& key = pipeline->GetGraphicsKey();
     const auto color = cb_descs[0].first;
@@ -843,7 +844,13 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
     }(*title_upscaler);
     title_upscaler->OnDraw(draw, ps, color, depth);
     if (NativeFg::Wanted() && title_upscaler->SceneDone()) { // PORT-PAD3
-        native_fg->OnDraw(draw, color, true, Draws2D(pipeline));
+        const bool flat = Draws2D(pipeline);
+        BbUi2D::Box box;
+        if (flat && index_offset != ~0u && native_fg->WantsBox() &&
+            !UiBounds(pipeline, is_indexed, index_offset, box)) {
+            box = {};
+        }
+        native_fg->OnDraw(draw, color, true, flat, box);
     }
 }
 
@@ -1982,7 +1989,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     SubmitAtNewTargets(pipeline);
     submit_pace.Draw(regs.num_indices, regs.num_instances.NumInstances());
     if (title_upscaler) {
-        TitleDraw(pipeline, regs.num_indices, regs.num_instances.NumInstances());
+        TitleDraw(pipeline, regs.num_indices, regs.num_instances.NumInstances(), is_indexed, index_offset);
     }
     if (upscaler->Enabled() && std::popcount(pipeline->GetGraphicsKey().mrt_mask) == 1) {
         const auto& viewport = Regs().viewports[0];
@@ -3264,7 +3271,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     SubmitAtNewTargets(pipeline);
     submit_pace.Draw(1000, max_count); // its counts are on the chip
     if (title_upscaler) {
-        TitleDraw(pipeline, 7, 1 /* indirect: geometry */);
+        TitleDraw(pipeline, 7, 1 /* indirect: geometry */, false, ~0u);
     }
     if (upscaler->Enabled() && std::popcount(pipeline->GetGraphicsKey().mrt_mask) == 1) {
         const auto& viewport = Regs().viewports[0];

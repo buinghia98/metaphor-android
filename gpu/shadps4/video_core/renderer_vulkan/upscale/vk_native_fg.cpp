@@ -71,6 +71,8 @@ constexpr std::array<const char*, WhyCount> WhyName{
 /// PORT-PAD3: above this share the interface is a fade, a tint or a menu over everything: the generated frame would only
 /// repeat the real one. Known some frames late; the picture is still taken apart, to see when it ends.
 constexpr double CoveredShare = 0.75;
+/// Half codes (of 255) the interface has to change a pixel by; native_fg_ui above 1 is another value.
+constexpr int DefaultTolerance = 1;
 
 // Push constants, as the shaders declare them.
 struct OpPush { s32 iw, ih; float thr, zmin; u32 flags; };
@@ -79,9 +81,9 @@ struct FillPush { s32 iw, ih, iters; u32 flags, imask; };
 struct StaticPush { s32 W, H, iw, ih, hw, hh; float t, mvx, mvy, ratio, kx, ky, sx, sy; u32 flags; };
 struct ResolvePush { s32 W, H, iw, ih; float t, mvx, mvy, ratio, tol, feather, ew, eh; u32 flags; };
 struct SnapPush { s32 W, H; float c; };
-struct ComposePush { s32 W, H; float c; u32 flags, off; };
+struct ComposePush { s32 W, H; float c; u32 flags, off; float thr; };
 static_assert(sizeof(OpPush) == 20 && sizeof(SplatPush) == 40 && sizeof(FillPush) == 20 &&
-              sizeof(StaticPush) == 60 && sizeof(ResolvePush) == 52 && sizeof(ComposePush) == 20);
+              sizeof(StaticPush) == 60 && sizeof(ResolvePush) == 52 && sizeof(ComposePush) == 24);
 
 void Barrier(vk::CommandBuffer cmd) {
     const vk::MemoryBarrier2 barrier{
@@ -156,6 +158,7 @@ struct NativeFg::Impl {
     VideoCore::ImageId picture{};
     u64 picture_uid = 0;
     bool finished = false, dirty = false;
+    u32 flat_draws = 0; ///< interface draws before the picture was taken
     bool missed = false; ///< an interface draw came whose picture could not be taken
     double cover = 0.0; ///< the interface's share, of the last frame measured
     float curve = 1.0f; ///< the exponent before the sRGB coding, until it is measured
@@ -177,6 +180,7 @@ struct NativeFg::Impl {
     std::array<u32, WhyCount> counts{};
     Clock::time_point told{};
     u32 order_told = 0;
+    int skip_told = -1;
     std::vector<std::string> order;
 
     const int rules_started = EnvInt("BB_NATIVE_FG_RULES", DefaultRules);
@@ -549,23 +553,25 @@ struct NativeFg::Impl {
         return {view, image.info.size.width, image.info.size.height};
     }
 
-    void NoteOrder(const Scene::Draw& draw, VideoCore::ImageId color, bool interface) {
-        char line[128];
-        std::snprintf(line, sizeof(line), "vs %08llx ps %08llx target %u format %u %ux%u%s%s",
+    void NoteOrder(const Scene::Draw& draw, VideoCore::ImageId color, bool interface, const BbUi2D::Box& box) {
+        char line[192];
+        std::snprintf(line, sizeof(line), "vs %08llx ps %08llx target %u format %u %ux%u%s%s n %u%s box %.0f %.0f %.0f %.0f",
                       (unsigned long long)draw.vs_hash, (unsigned long long)draw.ps_hash, color.index,
                       draw.color_format, draw.width, draw.height, draw.depth_id ? " depth" : "",
-                      interface ? " 2D" : "");
+                      interface ? " 2D" : "", draw.elements, draw.blend ? " blend" : "", box.left, box.top,
+                      box.right, box.bottom);
         if (order.empty() || order.back() != line) order.emplace_back(line);
     }
 
-    void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface) {
+    void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,
+                const BbUi2D::Box& box) {
         if (!after_scene || !color) return;
         if (finished) {
             // Something is drawn into the picture after the brightness pass read it: not this frame's any more.
             dirty |= color == picture;
             return;
         }
-        if (log_order && order_told < 3) NoteOrder(draw, color, interface);
+        if (log_order && order_told < 3) NoteOrder(draw, color, interface, box);
         if (draw.ps_hash == BrightnessPixel) {
             finished = true;
             return;
@@ -584,9 +590,15 @@ struct NativeFg::Impl {
         if (draw.ps_hash == CompositePixel || draw.ps_hash == SmaaBlendPixel) {
             s.pre_of = 0; // what was taken before is not the whole scene
             missed = false;
+            flat_draws = 0;
             return;
         }
         if (!interface || s.pre_of == frame) return;
+        // The game tints the whole scene with a blended rectangle before its interface: part of the scene. Taken
+        // before it, most of the picture would count as interface and stand still between real frames.
+        const int skip = BbLive::native_fg_skip.load(std::memory_order_relaxed);
+        const bool tint = draw.blend && BbUi2D::SpansWidth(box) && BbUi2D::SpansHeight(box);
+        if (skip >= 0 ? int(flat_draws++) < skip : tint) return;
         missed = true;
         if (s.scene_of != frame) return;
         scheduler.EndRendering();
@@ -635,6 +647,11 @@ struct NativeFg::Impl {
         order.clear();
         ++frame;
         finished = dirty = missed = false;
+        flat_draws = 0;
+        if (const int skip = BbLive::native_fg_skip.load(std::memory_order_relaxed); skip != skip_told) {
+            skip_told = skip;
+            order_told = 0; // (the list again, by hand)
+        }
         picture = {};
         return why == Made;
     }
@@ -681,8 +698,10 @@ struct NativeFg::Impl {
         vmaFlushAllocation(instance.GetAllocator(), stats.allocation, slice * StatWords * sizeof(u32),
                            StatWords * sizeof(u32));
         scheduler.EndRendering();
+        const int ui = Choice(BbLive::native_fg_ui, interface_started);
         const vk::ImageView with = apart ? ReadPicture(picture).view : *unused.view;
-        const ComposePush push{s32(out_width), s32(out_height), s.curve, apart ? 1u : 0u, slice * StatWords};
+        const ComposePush push{s32(out_width), s32(out_height), s.curve, apart ? 1u : 0u, slice * StatWords,
+                               float(ui > 1 ? ui : DefaultTolerance) / 510.0f};
         Marked({4, 5});
         scheduler.Record([this, real, with, pre = *s.pre.view, push, mark = time_slice,
                           x = (out_width + 15) / 16, y = (out_height + 15) / 16](vk::CommandBuffer cmd) {
@@ -877,8 +896,13 @@ void NativeFg::OnScene(const SceneInputs& in) {
     if (Wanted() && feeding.load(std::memory_order_relaxed)) impl->OnScene(in);
 }
 
-void NativeFg::OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface) {
-    if (Wanted() && feeding.load(std::memory_order_relaxed)) impl->OnDraw(draw, color, after_scene, interface);
+bool NativeFg::WantsBox() const noexcept {
+    return !impl->finished && (impl->Now().pre_of != impl->frame || (impl->log_order && impl->order_told < 3));
+}
+
+void NativeFg::OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,
+                      const BbUi2D::Box& box) {
+    if (Wanted() && feeding.load(std::memory_order_relaxed)) impl->OnDraw(draw, color, after_scene, interface, box);
 }
 
 bool NativeFg::Generate(vk::Image real, vk::ImageView real_view, vk::Format format, u32 width, u32 height,

@@ -95,6 +95,8 @@ inline std::atomic<int> native_fg{-1};
 inline std::atomic<int> native_fg_ui{-1};
 inline std::atomic<int> native_fg_view{-1};
 inline std::atomic<int> native_fg_rules{-1};
+/// By hand, to look: how many interface draws count as scene (-1: the rule in vk_native_fg.cpp).
+inline std::atomic<int> native_fg_skip{-1};
 
 /// Measuring on the device without a restart (docs/mt/perf.md "The city"). 1: the mesh lists' report every 5 s, who
 /// writes GPU-written ranges, and one frame's passes and proxy copies named in the log. 0: off.

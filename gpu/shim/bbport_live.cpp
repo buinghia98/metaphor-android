@@ -109,6 +109,8 @@ bool ApplyByHand(const std::string& key, const std::string& value) {
         native_fg = number;
     } else if (key == "native_fg_ui") {
         native_fg_ui = number;
+    } else if (key == "native_fg_skip") {
+        native_fg_skip = value.empty() ? -1 : std::atoi(value.c_str());
     } else if (key == "native_fg_view" || key == "native_fg_rules") {
         const int chosen = value.empty() ? -1 : std::atoi(value.c_str());
         (key == "native_fg_view" ? native_fg_view : native_fg_rules) = chosen >= 0 && chosen < 64 ? chosen : -1;

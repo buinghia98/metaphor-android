@@ -604,7 +604,8 @@ private:
     u64 sort_report_frame = 0;
     bool title_display = false; ///< the last draw went into a display buffer
     [[nodiscard]] bool RasterScaling() const;
-    void TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 instances);
+    void TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 instances, bool is_indexed,
+                   u32 index_offset);
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
     UiPlacement ui_placement;                      ///< the same pass on an output of another aspect ratio

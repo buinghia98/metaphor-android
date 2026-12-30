@@ -13,7 +13,7 @@ layout(set = 0, binding = 1) uniform sampler2D pic;
 layout(set = 0, binding = 2, rgba8) uniform image2D pre;
 layout(set = 0, binding = 3, rgba8) uniform writeonly image2D layer;
 layout(set = 0, binding = 4, std430) buffer Stats { uint st[]; }; // interface, pixels, sum xy, sum xx, |F - pre| * 4
-layout(push_constant) uniform PC { int W, H; float c; uint flags; uint off; } pc; // flags 1: there is an interface to look for
+layout(push_constant) uniform PC { int W, H; float c; uint flags; uint off; float thr; } pc; // flags 1: there is an interface to look for
 #include "curve.glsl"
 shared uint sm;
 void main() {
@@ -28,7 +28,7 @@ void main() {
             l = clamp(texelFetch(pic, p, 0).rgb, 0.0, 1.0);
             q = display_code(l, pc.c);
             vec3 b = imageLoad(pre, p).rgb;
-            ui = any(greaterThan(abs(q - b), vec3(0.5 / 255.0)));
+            ui = any(greaterThan(abs(q - b), vec3(pc.thr)));
         }
         if (!ui) imageStore(pre, p, vec4(f, 1.0));
         imageStore(layer, p, ui ? vec4(f, 0.0) : vec4(0.0, 0.0, 0.0, 1.0));

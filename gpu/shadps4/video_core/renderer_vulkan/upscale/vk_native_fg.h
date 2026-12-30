@@ -12,6 +12,7 @@
 #pragma once
 
 #include <memory>
+#include "bbport_ui2d.h"
 #include "common/types.h"
 #include "video_core/renderer_vulkan/upscale/title_scene.h"
 #include "video_core/renderer_vulkan/vk_common.h"
@@ -54,7 +55,11 @@ public:
     };
     void OnScene(const SceneInputs& in);
     /// A draw whose targets are resolved. `after_scene`: the scene has ended; `interface`: a 2D draw.
-    void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface);
+    /// `box`: what an interface draw covers of 1920x1080, when it is known.
+    void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,
+                const BbUi2D::Box& box);
+    /// Whether OnDraw has a use for an interface draw's box now.
+    [[nodiscard]] bool WantsBox() const noexcept;
     /// `real`, the finished frame (General, sampled), into `to` (undefined content, transfer destination; left in
     /// General): the frame between the last one and it. False: nothing was recorded into `to`.
     /// Ends this frame's collection in any case. `recorded`: commands were recorded.

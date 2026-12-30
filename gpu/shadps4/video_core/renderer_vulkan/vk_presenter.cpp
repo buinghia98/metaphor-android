@@ -1099,8 +1099,12 @@ BbFramegen::Decision Presenter::PaceLsfg() {
     const double screen_hz = !native_fg_on     ? double(lsfg_requested.screen_hz)
                              : native_hz > 0.0 ? native_hz
                                                : std::max(double(lsfg_requested.screen_hz), 60.0);
-    const BbFramegen::Decision decision =
-        lsfg_pacer.Next(now_ms, target, FrameGenMultiplier(), screen_hz, movie);
+    BbFramegen::Decision decision = lsfg_pacer.Next(now_ms, target, FrameGenMultiplier(), screen_hz, movie);
+    // PORT-PAD3: two hand-overs of the measured period hold the game to that period (it waits for the frames): one slow
+    // stretch would never end, and every cycle adds a little. The goal's spacing leaves a late game room to catch up.
+    if (native_fg_on && target > 0.0 && decision.count > 0) {
+        decision.spacing_ms = std::min(decision.spacing_ms, 1000.0 / target / (decision.count + 1));
+    }
     if (const bool generating = decision.count > 0; generating != lsfg_generating) {
         lsfg_generating = generating;
         ApplyFramesCap();
