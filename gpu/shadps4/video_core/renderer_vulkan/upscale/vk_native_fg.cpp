@@ -71,8 +71,9 @@ constexpr std::array<const char*, WhyCount> WhyName{
 /// PORT-PAD3: above this share the interface is a fade, a tint or a menu over everything: the generated frame would only
 /// repeat the real one. Known some frames late; the picture is still taken apart, to see when it ends.
 constexpr double CoveredShare = 0.75;
-/// Half codes (of 255) the interface has to change a pixel by; native_fg_ui above 1 is another value.
-constexpr int DefaultTolerance = 1;
+/// The interface brightening a pixel by up to this (of 255) leaves it scene (compose.comp).
+/// native_fg_ui=2 and more: 0 and more instead, 2 is paint everywhere.
+constexpr int GlassCodes = 24;
 
 // Push constants, as the shaders declare them.
 struct OpPush { s32 iw, ih; float thr, zmin; u32 flags; };
@@ -701,7 +702,7 @@ struct NativeFg::Impl {
         const int ui = Choice(BbLive::native_fg_ui, interface_started);
         const vk::ImageView with = apart ? ReadPicture(picture).view : *unused.view;
         const ComposePush push{s32(out_width), s32(out_height), s.curve, apart ? 1u : 0u, slice * StatWords,
-                               float(ui > 1 ? ui : DefaultTolerance) / 510.0f};
+                               float(ui > 1 ? ui - 2 : GlassCodes) / 255.0f};
         Marked({4, 5});
         scheduler.Record([this, real, with, pre = *s.pre.view, push, mark = time_slice,
                           x = (out_width + 15) / 16, y = (out_height + 15) / 16](vk::CommandBuffer cmd) {
