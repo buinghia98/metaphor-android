@@ -2066,6 +2066,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         }
     }
 
+    UiLog(pipeline, is_indexed, index_offset, state.width, state.height); // PORT-PAD3 BB_UI_LOG
     if (!inputs_resolved) {
         ResolveVertexBuffers(pipeline, draw_prepared);
         if (is_indexed) {
@@ -3301,6 +3302,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         return;
     }
     const auto state = BeginRendering(pipeline);
+    UiLog(pipeline, is_indexed, ~0u, state.width, state.height); // PORT-PAD3 BB_UI_LOG
 
     BindVertexBuffers(pipeline);
     if (is_indexed) {
@@ -3548,6 +3550,7 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
                                 {buffer_infos.data(), buffer_infos.size()});
     }
     const u32 dim_x = cs_program.dim_x, dim_y = cs_program.dim_y, dim_z = cs_program.dim_z;
+    UiLogDispatch(cs, dim_x, dim_y, dim_z); // PORT-PAD3 BB_UI_LOG
     if (FrameCapture::Active()) {
         FrameCapture::Dispatch(cs.pgm_hash, dim_x, dim_y, dim_z);
     }

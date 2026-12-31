@@ -605,6 +605,9 @@ private:
     u64 sort_report_frame = 0;
     bool title_display = false; ///< the last draw went into a display buffer
     [[nodiscard]] bool RasterScaling() const;
+    /// PORT-PAD3 BB_UI_LOG (vk_ui_log.cpp, diagnostics): the draw's state, once its targets are known.
+    void UiLog(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset, u32 width, u32 height);
+    void UiLogDispatch(const Shader::Info& cs, u32 x, u32 y, u32 z);
     void TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 instances, bool is_indexed,
                    u32 index_offset);
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
