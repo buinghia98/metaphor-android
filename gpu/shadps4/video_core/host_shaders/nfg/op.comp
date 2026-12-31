@@ -7,6 +7,9 @@
 // a texel whose row and column both hold >= 3 depth transitions (ratio > 1.15) among the 8 edges within -4..+3, or >= 2 on one edge parity and none on the other in both,
 // marks the 5x5 around it as a dither region (DF = 1): there the texel keeps its own depth and vector (no dilation), and the splat claims one texel instead of 2x2.
 // flags 2 (always set by the host): the edge distance from a row pass and a column pass (the same exact minimum), and a tile with no edge within 5 px of it stores 5 at once
+// PORT-PAD3 flags 8 (figures): the vectors carry a mark in the lowest bit of x, "moves by itself" (scene_motion.comp). A texel without it whose depth is within
+// 4 % of a marked one's no more than 2 texels away takes that one's vector: the outline and thin parts of a figure are drawn without vectors of their own. df gets bit 1:
+// the vector stored is a marked one, bit 2: a marked texel within 3
 // Built with OPTAB (the host's pipeline with the dither rule on): the dither test counts the depth transitions in bit masks made once per
 // tile (a row's, a column's; the same tests, so the same counts), and the 5x5 region test is a row OR then a column OR (the same OR). Without OPTAB: the plain form
 layout(local_size_x = 16, local_size_y = 16) in;
@@ -23,21 +26,33 @@ shared float sz[T * T];
 shared uint se[TE * TE];
 shared uint si[TI * TI];        // the dither test per texel of the tile +-2
 shared int sg[TE * 16];         // the row pass: |dx| to the nearest edge texel within 5 (6: none)
-shared uint anyEdge;
+shared uint anyEdge, smr[T];     // smr: per row, which texels are marked
 #ifdef OPTAB
 shared uint sbh[T], sbv[T], sr[TI * 16];   // bit x of sbh[y]: the transition (x, y)-(x + 1, y), bit y of sbv[x]: (x, y)-(x, y + 1), both texels in the image; sr: the OR of si over 5 columns
 #endif
 float zat(ivec2 p) { if (p.x < 0 || p.y < 0 || p.x >= pc.iw || p.y >= pc.ih) return -1.0; float z = texelFetch(zin, p, 0).r; if ((pc.flags & 4u) != 0u) z = 1.0 - z; /* PORT-PAD3: forward depth, as zflip.comp did in a pass of its own */ return isnan(z) || isinf(z) ? 0.0 : z; }
 bool inimg(ivec2 p) { return p.x >= 0 && p.y >= 0 && p.x < pc.iw && p.y < pc.ih; }
 const float DR = 1.15;
+const ivec2 NEAR[20] = ivec2[20](ivec2(0, -1), ivec2(-1, 0), ivec2(1, 0), ivec2(0, 1), ivec2(-1, -1), ivec2(1, -1), ivec2(-1, 1), ivec2(1, 1), ivec2(0, -2), ivec2(-2, 0),
+    ivec2(2, 0), ivec2(0, 2), ivec2(-1, -2), ivec2(1, -2), ivec2(-2, -1), ivec2(2, -1), ivec2(-2, 1), ivec2(2, 1), ivec2(-1, 2), ivec2(1, 2));
 bool trans(float za, float zb) { return zb > za * DR || za > zb * DR; }
 void main() {
     ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - R; uint li = gl_LocalInvocationIndex;
     if (li == 0u) anyEdge = 0u;
+    if (li < uint(T)) smr[li] = 0u;
+    bool fig = (pc.flags & 8u) != 0u;
 #ifdef OPTAB
     if (li < uint(T)) { sbh[li] = 0u; sbv[li] = 0u; }
 #endif
-    for (uint i = li; i < uint(T * T); i += 256u) sz[i] = zat(o + ivec2(int(i) % T, int(i) / T));
+#ifndef OPTAB
+    barrier();
+#else
+    barrier();   // (smr, sbh and sbv are clear)
+#endif
+    for (uint i = li; i < uint(T * T); i += 256u) {
+        ivec2 p = o + ivec2(int(i) % T, int(i) / T); sz[i] = zat(p);
+        if (fig && inimg(p) && (packHalf2x16(texelFetch(mvin, p, 0).xy) & 1u) != 0u) atomicOr(smr[i / uint(T)], 1u << (i % uint(T)));
+    }
     barrier();
     for (uint i = li; i < uint(TE * TE); i += 256u) {
         int x = int(i) % TE + 1, y = int(i) / TE + 1;
@@ -115,6 +130,21 @@ void main() {
 #endif
     float best = sz[c]; ivec2 bo = ivec2(0);
     if (df == 0u) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) { if (dx == 0 && dy == 0) continue; float v = sz[c + dy * T + dx]; if (v > best) { best = v; bo = ivec2(dx, dy); } }
+    if (fig) {
+        ivec2 g = l + R + bo;   // the texel chosen, in the tile
+        uint wide = 0u; for (int j = -3; j <= 3; j++) wide |= (smr[l.y + R + j] >> uint(l.x + R - 3)) & 127u;
+        bool own = ((smr[g.y] >> uint(g.x)) & 1u) != 0u;
+        if (!own && wide != 0u) {
+            float z0 = sz[g.y * T + g.x];
+            for (int k = 0; k < 20 && !own; k++) {
+                ivec2 h = g + NEAR[k];
+                if (((smr[h.y] >> uint(h.x)) & 1u) == 0u) continue;
+                float z = sz[h.y * T + h.x];
+                if (abs(z - z0) < 0.04 * z0) { bo += NEAR[k]; own = true; }
+            }
+        }
+        df |= (own ? 2u : 0u) | (wide != 0u ? 4u : 0u);
+    }
     vec2 m = texelFetch(mvin, p + bo, 0).xy;
     if (any(isnan(m)) || any(isinf(m))) m = vec2(0.0);
     int d2 = 1000;

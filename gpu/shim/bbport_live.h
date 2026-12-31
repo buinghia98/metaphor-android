@@ -116,6 +116,9 @@ inline std::atomic<int> order_test{-1};
 /// the film's beat; -1: both. film_shift: milliseconds, once, by hand.
 inline std::atomic<int> film_order{-1};
 inline std::atomic<int> film_shift{0};
+/// Figures that move by themselves are kept apart from what is behind them in the generated frame (nfg/resolve2.comp,
+/// FIGURES); the rules' static candidate is not used then. -1: BB_NATIVE_FG_FIGURE (0). 0 off, 1 on.
+inline std::atomic<int> native_fg_figure{-1};
 
 /// Measuring on the device without a restart (docs/mt/perf.md "The city"). 1: the mesh lists' report every 5 s, who
 /// writes GPU-written ranges, and one frame's passes and proxy copies named in the log. 0: off.

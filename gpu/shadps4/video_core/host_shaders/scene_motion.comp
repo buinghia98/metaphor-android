@@ -20,7 +20,9 @@ layout(push_constant) uniform Params {
     vec2 jitter;     // render pixels, the viewport's shift
     vec2 ndc_sign;   // signs of the viewport's x and y scale
     uint reversed;
-    uint objects;    // 1: object_tex is bound, 2: words in it (PORT-PAD3)
+    uint objects;    // 1: object_tex is bound, 2: words in it (PORT-PAD3), 4: mark what moves by itself (PORT-PAD3)
+    // The mark is the lowest bit of the vector's x as a half float, for Native FG (nfg/op.comp): set where the object's own
+    // vector is used and is more than a pixel off the camera's, else clear.
 };
 
 const float FAR = 60000.0; // as far as a half float goes
@@ -40,6 +42,7 @@ void main() {
     if (!(distance_now > 0.0) || distance_now > FAR) distance_now = FAR;
     const vec4 prev = reproject * ndc;
     vec2 motion = vec2(0.0);
+    bool moves = false;
     float expected = -1.0; // behind the previous camera
     if (prev.w > 1e-6) {
         const vec2 prev_uv = prev.xy / prev.w * ndc_sign * 0.5 + 0.5;
@@ -52,10 +55,20 @@ void main() {
     } else if (objects != 0u) {
         // A pixel a later draw covered without a vector has another depth than the vector's.
         const float tolerance = max(2e-7, abs(base) * 0.01);
-        if (own.b > 0.99 && abs(own.a - depth) < tolerance && !any(isnan(own.rg)) &&
+        bool same = abs(own.a - depth) < tolerance;
+        // PORT-PAD3: strands of hair, straps and outlines are drawn just before a moving body without a vector: they go with it.
+        const float below = (own.a - depth_map.y) / depth_map.x - depth_map.z;
+        if ((objects & 4u) != 0u && abs(below) > 1e-9) same = same || (base / below > 1.0 && base / below < 1.04);
+        if (own.b > 0.99 && same && !any(isnan(own.rg)) &&
             !any(isinf(own.rg))) {
+            const vec2 self = own.rg - motion;
+            moves = dot(self, self) > 1.0;
             motion = own.rg;
         }
+    }
+    if ((objects & 4u) != 0u) {
+        if (moves && abs(motion.x) < 0.002) motion.x = 0.002; // (not a subnormal: the store may lose those)
+        motion = unpackHalf2x16((packHalf2x16(motion) & ~1u) | uint(moves));
     }
     imageStore(motion_img, p, vec4(motion, 0.0, 0.0));
     imageStore(distance_img, p, vec4(expected, distance_now, 0.0, 0.0));

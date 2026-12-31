@@ -64,6 +64,9 @@ public:
     static void Publish(bool feed, bool generate) noexcept;
 
     /// The most of the presenter's frames out at once while frames are generated (BB_NATIVE_FG_FRAMES, 3).
+    /// graphics.state native_fg_figure, BB_NATIVE_FG_FIGURE: scene_motion.comp marks what moves by itself, and the
+    /// generated frame keeps it apart from what is behind it. Any thread.
+    [[nodiscard]] static bool Figures() noexcept;
     [[nodiscard]] static u32 FramesCap() noexcept;
     /// The debug view that puts the generated frame in the real one's place too.
     [[nodiscard]] static bool WritesReal() noexcept;

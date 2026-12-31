@@ -19,7 +19,7 @@ void main() {
     vec2 q = clamp(vec2(p) + (1.0 - pc.t) * m, vec2(-4.0), vec2(float(pc.iw) + 4.0, float(pc.ih) + 4.0));
     ivec2 b = ivec2(floor(q));
     uint k = zcode(imageLoad(od, p).r, pc.cshift, pc.coff, pc.cmax) << pc.ishift | uint(p.y * pc.iw + p.x);
-    int n = imageLoad(df, p).r != 0u ? 0 : 1;
+    int n = (imageLoad(df, p).r & 1u) != 0u ? 0 : 1;   // (PORT-PAD3: bits 1 and 2 are the figures')
     for (int dy = 0; dy <= n; dy++) for (int dx = 0; dx <= n; dx++) {
         ivec2 c = b + ivec2(dx, dy);
         if (c.x >= 0 && c.y >= 0 && c.x < pc.iw && c.y < pc.ih) imageAtomicMax(key, c, k);

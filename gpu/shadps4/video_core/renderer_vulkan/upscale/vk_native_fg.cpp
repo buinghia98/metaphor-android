@@ -290,7 +290,7 @@ struct NativeFg::Impl {
     template <class Code>
     Pass MakePass(const Code& code, std::initializer_list<Kind> kinds, u32 push_size) {
         Pass pass;
-        std::array<vk::DescriptorSetLayoutBinding, 17> bindings{};
+        std::array<vk::DescriptorSetLayoutBinding, 19> bindings{};
         u32 n = 0;
         for (const auto kind : kinds) {
             bindings[n] = {.binding = n,
@@ -379,14 +379,14 @@ struct NativeFg::Impl {
         splat = MakePass(NFG_SPLAT_COMP, {I, I, I, I}, sizeof(SplatPush));
         fill = MakePass(NFG_FILL_COMP, {I, I, I, I, I}, sizeof(FillPush));
         statics = MakePass(NFG_STATIC_COMP, {L, L, I, I, I, I, I, I, I}, sizeof(StaticPush));
-        resolve = MakePass(NFG_RESOLVE_COMP, {L, L, I, I, I, L, L, I, I, B, L, I, B, I, I, I},
+        resolve = MakePass(NFG_RESOLVE_COMP, {L, L, I, I, I, L, L, I, I, B, L, I, B, I, I, I, I, I},
                            sizeof(ResolvePush));
         snap = MakePass(NFG_SNAP_COMP, {D, I}, sizeof(SnapPush));
         compose = MakePass(NFG_COMPOSE_COMP, {D, D, I, I, B}, sizeof(ComposePush));
         atom = MakePass(NFG_ATOM_COMP, {I}, 0);
         bare = MakePass(NFG_BARE_COMP, {D, I}, sizeof(BarePush));
         check = MakePass(NFG_LAYERS_COMP, {D, D, D, D, L, L, I, B, D}, sizeof(LayersPush));
-        resolve_layers = MakePass(NFG_RESOLVE_LAYERS_COMP, {L, L, I, I, I, L, L, D, I, B, L, L, B, L, I, I, D},
+        resolve_layers = MakePass(NFG_RESOLVE_LAYERS_COMP, {L, L, I, I, I, L, L, D, I, B, L, L, B, L, I, I, D, I, I},
                                   sizeof(ResolveLayersPush));
         // The statistics, and at the end the atomics test's 64x64 words.
         const VkBufferCreateInfo info{
@@ -538,9 +538,9 @@ struct NativeFg::Impl {
 
     void Dispatch(vk::CommandBuffer cmd, const Pass& pass, std::initializer_list<Bind> binds, const void* push,
                   u32 push_size, u32 x, u32 y) const {
-        std::array<vk::DescriptorImageInfo, 17> images{};
-        std::array<vk::DescriptorBufferInfo, 17> buffers{};
-        std::array<vk::WriteDescriptorSet, 17> writes{};
+        std::array<vk::DescriptorImageInfo, 19> images{};
+        std::array<vk::DescriptorBufferInfo, 19> buffers{};
+        std::array<vk::WriteDescriptorSet, 19> writes{};
         u32 i = 0;
         for (const auto& bind : binds) {
             writes[i] = {.dstBinding = i, .descriptorCount = 1, .descriptorType = Type(bind.kind)};
@@ -623,7 +623,7 @@ struct NativeFg::Impl {
         Slot& s = Now();
         s.cut = in.cut;
         s.scene_of = frame;
-        const OpPush push{s32(width), s32(height), 1.15f, 1e-4f, 1u | 2u | (in.reversed ? 0u : 4u)};
+        const OpPush push{s32(width), s32(height), 1.15f, 1e-4f, 1u | 2u | (in.reversed ? 0u : 4u) | (Figures() ? 8u : 0u)};
         const auto cmd = scheduler.CommandBuffer();
         Barrier(cmd);
         Mark(cmd, time_slice, 0);
@@ -1045,7 +1045,7 @@ struct NativeFg::Impl {
             if (layers) Mark(cmd, mark, 5);
             const s32 iw = s32(width), ih = s32(height), W = s32(out_width), H = s32(out_height);
             const u32 rx = (width + 15) / 16, ry = (height + 15) / 16;
-            const bool repeat = view == RepeatReal, statics_on = !repeat && (rules & Static);
+            const bool repeat = view == RepeatReal, figures = Figures(), statics_on = !repeat && (rules & Static) && !figures;
             if (!repeat) {
                 // The splat key: the depth's code above, the texel's index below (vka_fgmv.c key_lay).
                 u32 index_bits = 20;
@@ -1091,7 +1091,7 @@ struct NativeFg::Impl {
             const ResolvePush rp{W, H, iw, ih, t, 1.0f, 1.0f, ratio, 40.0f, 0.0f, 0.0f, 0.0f,
                                  1u | (repeat ? 2u : 0u) | (rules & Soft ? 8u : 0u) | shown << 8 | 0x10000u |
                                      (statics_on ? 0x20000u : 0u) | (rules & BothFar ? 0x40000u : 0u) |
-                                     0x100000u | (rules & BothU ? 0x400000u : 0u) | (spill ? 0x1800000u : 0u)};
+                                     0x100000u | (rules & BothU ? 0x400000u : 0u) | (spill ? 0x1800000u : 0u) | (figures ? 0x2000000u : 0u)};
             const vk::Buffer words{stats.buffer}; // (bound, never read: the cut decision, the interface's flow)
             if (layers) {
                 const ResolveLayersPush push{rp, shape, parts};
@@ -1101,7 +1101,7 @@ struct NativeFg::Impl {
                           {Kind::Linear, *c.e.view}, {Kind::Sampled, LayerView(swapped, 0)}, {Kind::Storage, *gen.view},
                           {Kind::Buffer, {}, words}, {Kind::Linear, *sw.view}, {Kind::Linear, LayerView(swapped, 1)},
                           {Kind::Buffer, {}, words}, {Kind::Linear, LayerView(swapped, 2)}, {Kind::Storage, *a.dz.view},
-                          {Kind::Storage, *c.dz.view}, {Kind::Sampled, world}},
+                          {Kind::Storage, *c.dz.view}, {Kind::Sampled, world}, {Kind::Storage, *a.df.view}, {Kind::Storage, *c.df.view}},
                          &push, sizeof(push), u32(W + 15) / 16, u32(H + 15) / 16);
             } else {
             Dispatch(cmd, resolve,
@@ -1110,7 +1110,7 @@ struct NativeFg::Impl {
                       {Kind::Linear, *c.e.view}, {Kind::Storage, *layer.view}, {Kind::Storage, *gen.view},
                       {Kind::Buffer, {}, words}, {Kind::Linear, *sw.view}, {Kind::Storage, *unused.view},
                       {Kind::Buffer, {}, words}, {Kind::Storage, *unused.view}, {Kind::Storage, *a.dz.view},
-                      {Kind::Storage, *c.dz.view}},
+                      {Kind::Storage, *c.dz.view}, {Kind::Storage, *a.df.view}, {Kind::Storage, *c.df.view}},
                      &rp, sizeof(rp), u32(W + 15) / 16, u32(H + 15) / 16);
             }
             Barrier(cmd);
@@ -1253,6 +1253,11 @@ struct NativeFg::Impl {
 bool NativeFg::Wanted() noexcept {
     static const int started = EnvInt("BB_NATIVE_FG", 0);
     return Choice(BbLive::native_fg, started) > 0;
+}
+
+bool NativeFg::Figures() noexcept {
+    static const int started = EnvInt("BB_NATIVE_FG_FIGURE", 0);
+    return Wanted() && Choice(BbLive::native_fg_figure, started) > 0;
 }
 
 u32 NativeFg::FramesCap() noexcept {
