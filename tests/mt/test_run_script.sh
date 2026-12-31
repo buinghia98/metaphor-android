@@ -15,7 +15,8 @@ printf '#!/bin/sh\nfor a; do printf "guide <%%s>\\n" "$a"; done; exit ${GUIDE_FA
 printf '#!/bin/sh\necho "probe $*"; env | grep "^BB_" | sort\n' > "$base/bionic/bin/metaphor-game"
 chmod 755 "$base"/bionic/bin/*
 sed 's|^export PATH=/system/bin$|:|' tools/mt/app/run-metaphor.sh > "$work/run.sh"
-sh=/bin/sh   # (the phone's shell, mksh, takes 10#... as this one does)
+sh=${MT_SH:-/bin/sh}   # (the phone's shell, mksh, takes 10#... as macOS's does; Linux's dash does not)
+"$sh" -c ': $((10#08))' 2>/dev/null || sh="$(command -v bash)"
 out=$(env -i PATH=/usr/bin:/bin FXD_FILES="$files" BB_GAME_DIR="$work/game" BB_UPDATE_DIR="$work/update" BB_SCREEN_W=1920 BB_SCREEN_H=1080 \
     BB_SCREEN_HZ=120 BB_ADDCONT=/a:/b "$sh" "$work/run.sh" game 2>&1) || { echo "$out"; echo FAIL; exit 1; }
 has() { grep -qF -- "$1" <<<"$out" || { echo "$out"; echo "FAIL: no '$1'"; exit 1; }; }
@@ -83,4 +84,30 @@ for v in BB_SOFT_HALF=0 BB_SUBMIT_EVERY=0 BB_MESH_LOD=all BB_MESH_LOD_NOMINAL=1;
 sed 's/^cheat_exp=.*/cheat_exp=20/; s/^cheat_archetype_exp=.*/cheat_archetype_exp=7/; s/^cheat_money=.*/cheat_money=1/' tools/mt/app/metaphor.ini > "$base/metaphor.ini"
 out=$(env -i PATH=/usr/bin:/bin FXD_FILES="$files" BB_GAME_DIR="$work/game" BB_UPDATE_DIR="$work/update" "$sh" "$work/run.sh" game 2>&1)
 [ "$(tr '\n' ' ' < "$base/game-cheats.state")" = "exp=20 archetype_exp=1 money=1 mag=0 end=1 " ] || { echo "FAIL: cheats kept: $(cat "$base/game-cheats.state")"; exit 1; }
+# Native FG: nothing of it as shipped; chosen, all it needs at the start, and Bloodframe off
+cp tools/mt/app/metaphor.ini "$base/metaphor.ini"
+play() { env -i PATH=/usr/bin:/bin FXD_FILES="$files" BB_GAME_DIR="$work/game" BB_UPDATE_DIR="$work/update" BB_NATIVE_FG_FILE="$work/native-fg.txt" "$@" "$sh" "$work/run.sh" game 2>&1; }
+hasnt() { grep -qE -- "$1" <<<"$out" && { echo "$out"; echo "FAIL: '$1' is there"; exit 1; }; return 0; }
+out=$(play); hasnt '^BB_(NATIVE_FG(=|_[LWR])|CACHE_TAG|SCENE_OBJECT|OBJECT_MOTION|ARENA)'; grep -qx native_fg=0 "$base/graphics.state" || { echo "FAIL: native_fg in graphics.state"; exit 1; }
+sed 's/^lsfg_model=.*/lsfg_model=native/; s/^upscaler=.*/upscaler=sgsr1/; s/^preset=.*/preset=2/' tools/mt/app/metaphor.ini > "$base/metaphor.ini"
+out=$(play); hasnt '^BB_(NATIVE_FG(=|_[LWR])|CACHE_TAG|SCENE_OBJECT)'   # the model alone, frame generation off
+sed -i.old 's/^lsfg_multiplier=.*/lsfg_multiplier=2/' "$base/metaphor.ini"
+out=$(play)
+for v in BB_UPSCALER=sgsr1 BB_UPSCALE_PRESET=2 BB_NATIVE_FG=1 BB_NATIVE_FG_LAYER=1 BB_NATIVE_FG_WORLD=2 BB_NATIVE_FG_WORDS=1 BB_SCENE_OBJECT_MOTION=1 \
+    BB_OBJECT_MOTION_MATCH=3 BB_CACHE_TAG=-nfg1; do grep -qx -- "$v" <<<"$out" || { echo "$out"; echo "FAIL: Native FG: no $v"; exit 1; }; done
+hasnt '^BB_(NATIVE_FG_RULES|ARENA_READ|FRAME_GEN)='
+grep -qx native_fg=1 "$base/graphics.state" && grep -qx multiplier=0 "$base/lsfg.state" && grep -qx model=lsfg "$base/lsfg.state" || { echo "FAIL: Bloodframe beside Native FG"; exit 1; }
+# another value: a line of the text file (numbers only, known names only), then the environment, then bionic-local.sh
+printf '# by hand\r\nBB_NATIVE_FG_WORLD = 1\r\nBB_NATIVE_FG_LAYER=$(id)\nBB_NATIVE_FG_WORDS=0;id\nBB_ARENA_READ=1\nBB_AOT=7\n' > "$work/native-fg.txt"
+out=$(play); for v in BB_NATIVE_FG_WORLD=1 BB_NATIVE_FG_LAYER=1 BB_NATIVE_FG_WORDS=1 BB_ARENA_READ=1 "BB_AOT=$base/aot/libmtaot.so"; do has "$v"; done
+out=$(play BB_NATIVE_FG_WORLD=0); grep -qx BB_NATIVE_FG_WORLD=0 <<<"$out" || { echo "FAIL: the environment wins"; exit 1; }
+echo 'export BB_NATIVE_FG_WORLD=0 BB_NATIVE_FG_LAYER=0' > "$base/bionic-local.sh"
+out=$(play); for v in BB_NATIVE_FG_WORLD=0 BB_NATIVE_FG_LAYER=0; do grep -qx "$v" <<<"$out" || { echo "FAIL: bionic-local.sh wins"; exit 1; }; done
+rm "$base/bionic-local.sh"
+# what the script starts the game with is what the app writes for the same settings, line by line (else a first change would apply more)
+if [ -n "${MT_STATES:-}" ]; then for m in shipped native; do
+    cp tools/mt/app/metaphor.ini "$base/metaphor.ini"
+    [ $m = shipped ] || sed -i.old 's/^lsfg_model=.*/lsfg_model=native/; s/^upscaler=.*/upscaler=sgsr1/; s/^lsfg_multiplier=.*/lsfg_multiplier=2/' "$base/metaphor.ini"
+    play BB_SCREEN_W=1920 BB_SCREEN_H=1080 > /dev/null; cp "$base/metaphor.ini" "$MT_STATES/$m.ini"; cp "$base/graphics.state" "$MT_STATES/$m.state"
+done; fi
 echo PASS

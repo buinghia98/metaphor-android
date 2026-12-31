@@ -29,7 +29,46 @@ final class GraphicsRule {
         // On a screen that is not 16:9 the game is started for its picture's shape: from native to a fixed size (16:9)
         // or back, the cameras and shaders change with it.
         if (running!=null && "1".equals(running.get(DISPLAY_SHAPED)) && shaped(running)!=shaped(now)) out.add("output_res");
+        if (nativeWaits(running,now)) out.add(MODEL);
         return out;
+    }
+    // ---- PORT-PAD3 Native FG (docs/mt/framegen.md): a model of the Bloodframe page, but an engine of the game's own library ----
+    private static final String MODEL="lsfg_model";
+    static final String NATIVE="native";
+    /** Native FG is the model and frame generation is on. */
+    static boolean nativeFg(Map<String,String> ini) {
+        String times=ini.get("lsfg_multiplier");
+        return NATIVE.equals(ini.get(MODEL)) && times!=null && times.matches("[234]");
+    }
+    /** Chosen in a game that was started without it: the figures' motion and the cache of its own are made at the start
+     *  (run-metaphor.sh), so it waits for the next one. Off, and on again in a game started with it, are live. */
+    static boolean nativeWaits(Map<String,String> running,Map<String,String> now) {
+        return running!=null && nativeFg(now) && !nativeFg(running);
+    }
+    /** The screen shows this many pictures for one of the game's (ready: the model's files are there; Native FG needs none). */
+    static int pictures(Map<String,String> ini,boolean ready) {
+        if (nativeFg(ini)) return 2;
+        String times=ini.get("lsfg_multiplier");
+        if (times!=null && times.matches("[234]") && ready && !NATIVE.equals(ini.get(MODEL))) return Integer.parseInt(times);
+        return "1".equals(ini.get("frame_generation")) ? 2 : 1;
+    }
+    /** What of Native FG does not apply with these settings, in the player's words; empty when all of it does. */
+    static String nativeLimits(Map<String,String> ini) {
+        String upscaler=ini.get("upscaler");
+        if (upscaler==null || upscaler.isEmpty() || upscaler.equals("off"))
+            return "taa".equals(ini.get("aa")) ? "Without Snapdragon GSR 1, speech bubbles and floating words stay in the scene: they are generated with it and may tear."
+                : "Upscaling is off: Native FG then generates nothing. Choose Snapdragon GSR 1 on the Graphics page.";
+        String size=ini.get("output_res");
+        java.util.regex.Matcher m=java.util.regex.Pattern.compile("(\\d+)x(\\d+)").matcher(size==null || size.isEmpty() ? "1920x1080" : size);
+        if (m.matches() && Integer.parseInt(m.group(2))<1080)
+            return "Below 1080p output the interface, speech bubbles and floating words are not kept apart: they may tear while you turn.";
+        if ("native".equals(size) && !"0".equals(ini.get("screen_shape")))
+            return "With the Display native output on a screen that is not 16:9, speech bubbles and floating words stay in the scene and may tear. 1080p keeps them apart.";
+        if (!upscaler.equals("sgsr1"))
+            return "Without Snapdragon GSR 1, speech bubbles and floating words stay in the scene: they go through the upscaler and are generated with it, and may tear.";
+        if ("0".equals(ini.get("preset")))
+            return "At the Native render resolution, speech bubbles and floating words stay in the scene and may tear.";
+        return "";
     }
     // ---- The screen's shape (docs/mt/screen-shape.md; the same rules as src/screen_shape.h) ----
     /** Shapes past these get bars. */
@@ -69,9 +108,11 @@ final class GraphicsRule {
     static final String MENU_MARK="After a restart";
     /** The GPU driver row (driver true) or the Graphics row (any other key). */
     static String menuMark(Set<String> pending,boolean driver) {
-        for (String key:pending) if (key.equals("gpu_driver")==driver) return MENU_MARK;
+        for (String key:pending) if (!key.equals(MODEL) && key.equals("gpu_driver")==driver) return MENU_MARK;
         return null;
     }
+    /** The same for the Bloodframe row. */
+    static String frameGenMark(Set<String> pending) { return pending.contains(MODEL) ? MENU_MARK : null; }
 
     /** The Anti-aliasing row's value: the key aa when it names one, else what smaa=0/1 of an older file says
      *  (gpu/shim/bbport_live.h follows the same rule). */
@@ -91,14 +132,35 @@ final class GraphicsRule {
         return new int[]{Math.max(320,Math.min(4096,w&~1)),h&~1};
     }
     /** graphics.state for these settings, on a surface of fitW x fitH. */
-    static String state(Map<String,String> ini,int fitW,int fitH) {
+    static String state(Map<String,String> ini,int fitW,int fitH) { return state(ini,fitW,fitH,null,null); }
+    /** The same for the game started with `running`. `before` is the file as it is: lines of keys the app does not know, written
+     *  by hand while testing (docs/mt/upscale.md), stay. */
+    static String state(Map<String,String> ini,int fitW,int fitH,Map<String,String> running,String before) {
         StringBuilder b=new StringBuilder();
+        Set<String> own=new LinkedHashSet<>(java.util.Arrays.asList("screen","native_fg","end"));
+        for (String[] key:LIVE) own.add(key[0]);
         int[] size=screen(value(ini,new String[]{"output_res","1920x1080"}),fitW,fitH);
         for (String[] key:LIVE) {
             if (key[0].equals("output_res")) { b.append("screen=").append(size[0]).append('x').append(size[1]).append('\n'); continue; }
             String v=value(ini,key).replace('\n',' ');
             if (key[0].equals("upscaler") && v.equals("taa")) v="taau";
             b.append(key[0]).append('=').append(v).append('\n');
+        }
+        boolean generates=nativeFg(ini) && !nativeWaits(running,ini);
+        b.append("native_fg=").append(generates ? 1 : 0).append('\n');
+        if (running!=null && nativeFg(running)) {
+            // What the start turned on for Native FG goes with it: another model or none is to look as without it. Back on, the
+            // lines are gone and the start's values hold again.
+            own.add("native_fg_world"); own.add("object_motion");
+            if (!generates) {
+                b.append("native_fg_world=0\n");
+                if (!"1".equals(ini.get("object_motion"))) b.append("object_motion=0\n");
+            }
+        }
+        if (before!=null) for (String line:before.split("\n")) {
+            int eq=line.indexOf('=');
+            // (The game reads 2048 bytes; without its last line the file counts for nothing.)
+            if (eq>0 && !own.contains(line.substring(0,eq)) && b.length()+line.length()<1900) b.append(line).append('\n');
         }
         return b.append("end=1\n").toString();
     }

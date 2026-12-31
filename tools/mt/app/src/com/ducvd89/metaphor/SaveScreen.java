@@ -99,7 +99,12 @@ final class SaveScreen {
     // ---------------------------------------------------------------- the folders
 
     private File path(String key) { String p=prefs.getString(key,null); return p==null ? null : new File(p); }
-    private File defaultFolder() { return SaveKeeper.defaultFolder(path("dumpRoot"),path("game")); }
+    /** A test build beside the other app reads that one's backups and never writes or thins them out: its own go next to them. */
+    private File otherFolder() { return UpdateSource.BESIDE ? SaveKeeper.defaultFolder(path("dumpRoot"),path("game")) : null; }
+    private File defaultFolder() {
+        File d=SaveKeeper.defaultFolder(path("dumpRoot"),path("game"));
+        return d==null || !UpdateSource.BESIDE ? d : new File(d.getParentFile(),Title.NAME+" Test saves");
+    }
     private String own() { return prefs.getString(OWN,""); }
     /** Where the backups go: the save folder, else the folder chosen for them in an earlier version, else beside the game's files. */
     private boolean hasFolder() { return !own().isEmpty() || prefs.getString(BACKUPS,null)!=null || defaultFolder()!=null; }
@@ -118,6 +123,7 @@ final class SaveScreen {
         String chosen=prefs.getString(BACKUPS,null);
         if (chosen!=null) out.add(storeAt(chosen,false));
         if (defaultFolder()!=null) out.add(new SaveStore.Folder(defaultFolder(),false));
+        if (otherFolder()!=null) out.add(new SaveStore.Folder(otherFolder(),false));
         for (String a:prefs.getString(BEFORE,"").split("\n")) if (!a.isEmpty()) out.add(storeAt(a,false));
         return out;
     }

@@ -84,7 +84,7 @@ if [ "$shaped" = 0 ] && { [ $(( (output_w * ad - output_h * an) * 100 )) -gt $((
 fi
 output=${output_w}x${output_h}
 echo "Display: aspect ratio $aspect_setting ($an:$ad), output $output (surface ${BB_SCREEN_W:-?}x${BB_SCREEN_H:-?}, display $display_setting)"
-# off (the default until measured), taau, fsr3 or gsr2; the upscaler takes the scene at 1/1, 1/1.5, 1/1.7, 1/2 or 1/3 (preset 0..4,
+# off (the default until measured), taau, fsr3, gsr2 or sgsr1; the upscaler takes the scene at 1/1, 1/1.5, 1/1.7, 1/2 or 1/3 (preset 0..4,
 # docs/mt/upscale.md). The game itself keeps its own render size.
 [ "$upscaler" = taa ] && upscaler=taau   # the runtime's own name for it
 case $upscaler in off|taau|gsr2|fsr3|sgsr1) ;; # PORT-PAD3 sgsr1
@@ -127,6 +127,12 @@ printf 'exp=%s\narchetype_exp=%s\nmoney=%s\nmag=%s\nend=1\n' "$(cheat_times chea
 # frame rate patches (below: patches load when the game starts).
 lsfg_requested=$(setting lsfg_multiplier)
 case $lsfg_requested in 2|3|4) ;; *) lsfg_requested=0 ;; esac
+# PORT-PAD3 lsfg_model=native: Native FG (libbbgpu's own, upscale/vk_native_fg.h) instead, always x2. Bloodframe is off then.
+native_fg=0
+if [ "$(setting lsfg_model)" = native ]; then
+    [ "$lsfg_requested" = 0 ] || native_fg=1
+    lsfg_requested=0
+fi
 lsfg=$lsfg_requested
 [ "$lsfg" = 0 ] && lsfg=
 lsfg_dll=${BB_LSFG_DLL:-}
@@ -178,6 +184,9 @@ elif [ -n "$lsfg" ]; then
         fi
         echo "Lossless Scaling frame generation (Bloodframe, $lsfg_name): x$lsfg, flow scale $flow$lsfg_mode, half precision $fp16, $lsfg_dll (live: $BB_LSFG_STATE_FILE)"
     fi
+elif [ "$native_fg" = 1 ]; then
+    unset BB_FRAME_GEN
+    echo "Native FG: on at start (x2, no Lossless.dll)"
 else
     echo "Lossless Scaling frame generation: off at start (the app's Frame generation menu turns it on while you play)"
 fi
@@ -407,6 +416,27 @@ if [ "$(setting hang_guard)" != 0 ]; then
     echo "Hang guard: on"
 fi
 export TU_DEBUG="${TU_DEBUG-sysmem}"
+# PORT-PAD3 What Native FG needs at the start (docs/mt/framegen.md). For tests each value can be another one: a line NAME=number in
+# Metaphor/native-fg.txt of shared storage (only the names below, only numbers: every app can write there), or an export in
+# bionic-local.sh, which is read after this and wins.
+if [ "$native_fg" = 1 ]; then
+    native_file=${BB_NATIVE_FG_FILE:-/storage/emulated/0/Metaphor/native-fg.txt}
+    native_text=
+    [ -r "$native_file" ] && native_text=$(tr -d '\r' < "$native_file" 2>/dev/null || true)
+    # name:value; without a value the library's own default stays.
+    for native_pair in BB_NATIVE_FG:1 BB_NATIVE_FG_LAYER:1 BB_NATIVE_FG_WORLD:2 BB_NATIVE_FG_WORDS:1 \
+        BB_SCENE_OBJECT_MOTION:1 BB_OBJECT_MOTION_MATCH:3 BB_NATIVE_FG_LOG:1 \
+        BB_NATIVE_FG_RULES: BB_NATIVE_FG_UI: BB_NATIVE_FG_FRAMES: BB_ARENA_READ: \
+        ; do # (one more switch: one more NAME:value above)
+        native_name=${native_pair%%:*}
+        eval "native_value=\${$native_name:-}"
+        [ -n "$native_value" ] || native_value=$(echo "$native_text" | sed -n "s/^ *$native_name *= *\([0-9][0-9]*\) *$/\1/p" | tail -n 1)
+        [ -n "$native_value" ] || native_value=${native_pair#*:}
+        [ -z "$native_value" ] || { export "$native_name=$native_value"; echo "Native FG: $native_name=$native_value"; }
+    done
+    # Its pipelines are not for the cache used without it. Raise the number when their kinds or keys change.
+    export BB_CACHE_TAG=${BB_CACHE_TAG:--nfg1}
+fi
 [ -f "$base/bionic-local.sh" ] && . "$base/bionic-local.sh"
 echo "TU_DEBUG=${TU_DEBUG-}"
 # The frame limit, 30 unless chosen: the present thread and the app's pacing keep it (docs/mt/perf.md). The game has no
@@ -436,6 +466,7 @@ screen=${BB_SCREEN_W:-1280}x${BB_SCREEN_H:-720}
 screen_shape=$(value screen_shape 1)
 texture_quality=$(value texture_quality auto)
 distant_models=$(value distant_models exact)
+native_fg=$native_fg
 end=1"
 export BB_GRAPHICS_STATE_START
 echo "$BB_GRAPHICS_STATE_START" > "$base/graphics.state.part" && mv "$base/graphics.state.part" "$base/graphics.state" &&

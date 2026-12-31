@@ -6,6 +6,53 @@ import java.util.Map;
 
 public final class GraphicsRuleTest {
     static void check(boolean ok,String what) { if (!ok) throw new AssertionError(what); }
+    static Map<String,String> ini(String... pairs) {
+        Map<String,String> m=new LinkedHashMap<>();
+        for (String p:pairs) m.put(p.substring(0,p.indexOf('=')),p.substring(p.indexOf('=')+1));
+        return m;
+    }
+    /** args: a folder with NAME.ini and the NAME.state the launch script made of it (test_run_script.sh, MT_STATES). */
+    static void nativeFg(String[] args) {
+        Map<String,String> off=ini("lsfg_multiplier=0","lsfg_model=native"), lsfg=ini("lsfg_multiplier=3","lsfg_model=lsfg"),
+            on=ini("lsfg_multiplier=2","lsfg_model=native","upscaler=sgsr1");
+        check(!GraphicsRule.nativeFg(new LinkedHashMap<>()) && !GraphicsRule.nativeFg(off) && !GraphicsRule.nativeFg(lsfg) && GraphicsRule.nativeFg(on),"Native FG chosen");
+        check(GraphicsRule.pictures(on,true)==2 && GraphicsRule.pictures(ini("lsfg_multiplier=4","lsfg_model=native"),true)==2,"always two pictures");
+        check(GraphicsRule.pictures(lsfg,true)==3 && GraphicsRule.pictures(lsfg,false)==1 && GraphicsRule.pictures(off,true)==1
+            && GraphicsRule.pictures(ini("frame_generation=1"),false)==2,"the others as before");
+        check(GraphicsRule.state(new LinkedHashMap<>(),1920,1080).contains("native_fg=0\nend=1\n"),"off as shipped");
+        check(GraphicsRule.state(on,1920,1080).contains("upscaler=sgsr1\n") && GraphicsRule.state(on,1920,1080).contains("native_fg=1\n"),"told to the game");
+        // chosen in a game started without it: waits, and only the Bloodframe row says so
+        java.util.Set<String> waits=GraphicsRule.pending(lsfg,on);
+        check(GraphicsRule.frameGenMark(waits)!=null && GraphicsRule.menuMark(waits,false)==null && GraphicsRule.menuMark(waits,true)==null,"after a restart");
+        check(GraphicsRule.state(on,1920,1080,lsfg,null).contains("native_fg=0\n") && !GraphicsRule.state(on,1920,1080,lsfg,null).contains("native_fg_world"),"not before it");
+        check(GraphicsRule.pending(on,off).isEmpty() && GraphicsRule.pending(on,on).isEmpty() && GraphicsRule.pending(on,lsfg).isEmpty()
+            && GraphicsRule.pending(null,on).isEmpty(),"off and back on are live");
+        String left=GraphicsRule.state(lsfg,1920,1080,on,null);
+        check(left.contains("native_fg=0\nnative_fg_world=0\nobject_motion=0\nend=1\n"),"what came with it goes with it");
+        check(GraphicsRule.state(on,1920,1080,on,left).equals(GraphicsRule.state(on,1920,1080)),"and comes back");
+        check(!GraphicsRule.state(ini("object_motion=1"),1920,1080,on,null).contains("object_motion"),"unless the figures' motion was asked for");
+        // lines written by hand stay, the app's own are the app's, and never more than the game reads
+        String hand=GraphicsRule.state(on,1920,1080,on,"upscaler=off\nnative_fg_layer=0\nnative_fg_view=7\nend=1\n");
+        check(hand.contains("upscaler=sgsr1\n") && !hand.contains("upscaler=off") && hand.endsWith("native_fg_layer=0\nnative_fg_view=7\nend=1\n"),"by hand");
+        StringBuilder much=new StringBuilder();
+        for (int i=0;i<500;++i) much.append("key").append(i).append("=1\n");
+        check(GraphicsRule.state(on,1920,1080,on,much.toString()).length()<2000 && GraphicsRule.state(on,1920,1080,on,much.toString()).endsWith("end=1\n"),"the size");
+        // the texts
+        check(GraphicsRule.nativeLimits(on).isEmpty(),"GSR 1 at 1080p: all of it");
+        check(GraphicsRule.nativeLimits(ini("output_res=2560x1440","upscaler=sgsr1","preset=2")).isEmpty(),"and above");
+        check(GraphicsRule.nativeLimits(ini("upscaler=off")).contains("generates nothing") && GraphicsRule.nativeLimits(new LinkedHashMap<>()).contains("generates nothing"),"no upscaler");
+        for (String[] some:new String[][]{{"upscaler=gsr2"},{"upscaler=fsr3"},{"upscaler=off","aa=taa"},{"upscaler=sgsr1","preset=0"},{"upscaler=sgsr1","output_res=1280x720"},
+                {"upscaler=sgsr1","output_res=native"}})
+            check(GraphicsRule.nativeLimits(ini(some)).contains("may tear"),"said: "+some[0]);
+        if (args.length>0) for (String name:new String[]{"shipped","native"}) try {
+            Map<String,String> m=new LinkedHashMap<>();
+            for (String line:java.nio.file.Files.readAllLines(java.nio.file.Paths.get(args[0],name+".ini")))
+                if (line.indexOf('=')>0 && !line.startsWith("#")) m.put(line.substring(0,line.indexOf('=')),line.substring(line.indexOf('=')+1));
+            String script=new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(args[0],name+".state")),"UTF-8");
+            check(sorted(script).equals(sorted(GraphicsRule.state(m,1920,1080))),name+": the script's file is the app's:\n"+script+"\n"+GraphicsRule.state(m,1920,1080));
+        } catch (java.io.IOException e) { throw new AssertionError(e); }
+    }
+    private static java.util.List<String> sorted(String text) { java.util.List<String> l=new java.util.ArrayList<>(java.util.Arrays.asList(text.split("\n"))); java.util.Collections.sort(l); return l; }
     public static void main(String[] args) {
         Map<String,String> running=new LinkedHashMap<>(), now=new LinkedHashMap<>();
         check(GraphicsRule.button(GraphicsRule.pending(running,now)).equals("Done"),"nothing changed");
@@ -48,6 +95,7 @@ public final class GraphicsRuleTest {
         now.clear(); now.put("aa","taa");
         check(GraphicsRule.state(now,1920,1080).contains("smaa=1\naa=taa\n"),"told to the game");
         check(GraphicsRule.pending(new LinkedHashMap<>(),now).isEmpty(),"and live");
+        nativeFg(args);
         // The screen's shape.
         check(GraphicsRule.shapeOf(1920,1080)==16/9.0 && GraphicsRule.shapeOf(1918,1080)==16/9.0 && GraphicsRule.shapeOf(0,0)==16/9.0,"16:9");
         check(GraphicsRule.shapeOf(1240,1080)==1240/1080.0 && GraphicsRule.shapeOf(1080,2520)==0.75 && GraphicsRule.shapeOf(5120,1080)==32/9.0,"limits");

@@ -7,6 +7,8 @@
 # optionally run.sh and licenses/. Without it the APK still sets up the dump and builds the native code, but cannot start the game.
 # Bundled when present: the Turnip GPU driver (BB_DRIVERS_DIR) and the MAKO-FG model (BB_MAKO_DIR). Never: Lossless.dll, game files.
 # MT_UPDATE_REPO: the public GitHub repository the app looks for its updates in (default below; empty: none, and no network use for it).
+# MT_APP_ID, MT_APP_LABEL, MT_APP_VERSION: a test build with an application id of its own, beside the installed app (docs/mt/build.md);
+# it has its own icon and keeps its save backups in a folder of their own.  MT_KEYSTORE: another place for the key below.
 # Signed with a test key this script makes in out/mt-app/ (not in git). Result: out/mt-app/Metaphor-Android-debug.apk
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
@@ -35,7 +37,11 @@ src=tools/android/frontend/src/com/ducvd89/metaphor
 # What the packed tool builds must be what this app and its runtime take: else every library made on the phone would be refused.
 "$BASH" tools/mt/check_abi.sh "$recomp/VERSION"
 mt=tools/mt/app/src/com/ducvd89/metaphor
+app_id=${MT_APP_ID:-com.ducvd89.metaphor} beside=false
+[[ $app_id =~ ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ ]] || { echo "MT_APP_ID is no application id: $app_id" >&2; exit 1; }
+[[ $app_id == com.ducvd89.metaphor ]] || beside=true
 update_repo=${MT_UPDATE_REPO-ducvd89/metaphor-android}
+if $beside; then update_repo=; fi   # the releases are the other app's
 [[ -z $update_repo || $update_repo =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "MT_UPDATE_REPO is not owner/name: $update_repo" >&2; exit 1; }
 
 # The programs built here: the game preparation and the PKG tool (and the GPU chip reader).
@@ -117,6 +123,11 @@ rule() { printf '\n-------------------------------------------------------------
     rule "ps4-pkg-tool (shadPS4's PKG code)"; cat tools/android/ps4-pkg-tool.NOTICE
     rule "Rebuild Tool (libbbrecomp.so): FEX-Emu, LLVM, mimalloc and helpers"; cat "$recomp/licenses/NOTICES.txt"
     for f in FEX-MIT.txt LLVM-Apache-2.0-with-LLVM-exception.txt mimalloc-MIT.txt x87-helpers-NOTICE.txt; do rule "$f"; cat "$recomp/licenses/$f"; done
+    rule "Native FG in libbbgpu.so: shaders of BananaNative (MIT)"; cat gpu/shadps4/video_core/host_shaders/nfg/LICENSE.txt
+    rule "Snapdragon Game Super Resolution 1 in libbbgpu.so (BSD-3-Clause), by way of BananaNative (MIT, the text above)"
+    sed -n '/^#version/d; /^\/\//!q; s/^\/\/ \{0,1\}//p' gpu/shadps4/video_core/host_shaders/sgsr1.comp
+    rule "Snapdragon Game Super Resolution 2 in libbbgpu.so (BSD-3-Clause)"
+    sed -n '/^Snapdragon Game Super Resolution 2/,/^SPDX-License-Identifier: BSD-3-Clause/p' tools/android/frontend/THIRD_PARTY_LICENSES.txt
     for f in "$stage"/licenses/*; do [[ ${f##*/} == ps4-pkg-tool.NOTICE || ! -f $f ]] || { rule "${f##*/}"; cat "$f"; }; done
 } > "$out/assets/THIRD_PARTY_LICENSES.txt"
 # The default GPU driver (the owner's choice): StevenMXZ's Turnip_Gen8_V41_patched.zip, the release's own bytes (the checksum
@@ -139,6 +150,11 @@ fi
 cp -R tools/mt/app/res/. "$out/res/"
 mkdir -p "$out/res/drawable"
 cp tools/android/frontend/res/drawable/{ic_cpu,ic_download}.xml "$out/res/drawable/"
+cp tools/mt/app/AndroidManifest.xml "$out/AndroidManifest.xml"
+if $beside; then
+    cp -R tools/mt/app/res-test/. "$out/res/"
+    python3 -I tools/mt/test_manifest.py "$out/AndroidManifest.xml" "$app_id" "${MT_APP_LABEL:-Metaphor Test}" "${MT_APP_VERSION:-}"
+fi
 find "$out/res" "$out/assets" -name '._*' -delete
 "$llvm/bin/aarch64-linux-android28-clang" -fuse-ld=lld -std=c11 -O2 -g "-ffile-prefix-map=$HOME/=" "-ffile-prefix-map=$root/=" \
     "-ffile-prefix-map=$ndk/=ndk/" -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libbbpresent.so -Wl,-z,max-page-size=16384 \
@@ -151,14 +167,14 @@ sources=(); for c in "${shared[@]}"; do sources+=("$src/$c.java"); done
 sources+=("$mt/Title.java" "$mt/MtDump.java" "$mt/MtPkg.java" "$mt/OldFolder.java" "$mt/CpuGroup.java" "$mt/Cheats.java" "$mt/DebugPage.java" "$mt/MtIme.java" "$mt/MtKeyboard.java" "$mt/MtAsk.java" "$mt/MtNotice.java" "$mt/PauseState.java" "$mt/GamePauser.java" "$mt/PauseLook.java" "$mt/GamePause.java" "$mt/HoldState.java" "$mt/MtHoldService.java" "$mt/MtUnpackService.java" "$mt/MtActivity.java" "$mt/ButtonNames.java")
 sources+=("$mt/SaveStore.java" "$mt/SaveArchive.java" "$mt/SaveKeeper.java" "$mt/SaveSafStore.java" "$mt/SaveTree.java" "$mt/SaveSafTree.java" "$mt/SaveFolder.java" "$mt/SavesPage.java" "$mt/SaveScreen.java")
 sources+=("$mt/UpdateProblem.java" "$mt/UpdateRules.java" "$mt/UpdateDownload.java" "$mt/UpdateNet.java" "$mt/UpdatePage.java" "$mt/Updates.java" "$mt/UpdateReceiver.java")
-printf 'package com.ducvd89.metaphor;\n/** Made by tools/mt/build-apk.sh. */\nfinal class UpdateSource {\n    private UpdateSource() {}\n    static final String REPO="%s";\n}\n' "$update_repo" > "$out/UpdateSource.java"
+printf 'package com.ducvd89.metaphor;\n/** Made by tools/mt/build-apk.sh. */\nfinal class UpdateSource {\n    private UpdateSource() {}\n    static final String REPO="%s";\n    /** A test build that stands beside the other app (MT_APP_ID). */\n    static final boolean BESIDE=%s;\n}\n' "$update_repo" "$beside" > "$out/UpdateSource.java"
 sources+=("$out/UpdateSource.java")
 sources+=("$mt/GuideJson.java" "$mt/GuideMaker.java" "$mt/GuideBook.java" "$mt/GuideData.java" "$mt/GuidePages.java" "$mt/GuideScreen.java" "$mt/CanvasPainter.java" "$mt/GuideArt.java" "$mt/GuideOverlay.java" "$mt/GuideShow.java" "$mt/GuideStage.java" "$mt/GuideRate.java" "$mt/GuideSheets.java" "$mt/GameArchive.java" "$mt/GameBc7.java" "$mt/GameFonts.java")
 sources+=("$mt/MtPage.java" "$mt/MtLook.java" "$mt/MtSheetView.java" "$mt/MtDress.java")
 javac --release 8 -Xlint:-options -encoding utf-8 -classpath "$jar" -d "$out/classes" "${sources[@]}"
 mapfile -t classes < <(find "$out/classes" -name '*.class' ! -name '._*')
 "$bt/d8" --release --min-api 28 --lib "$jar" --output "$out/dex" "${classes[@]}"
-"$bt/aapt" package -f -M tools/mt/app/AndroidManifest.xml --debug-mode -S "$out/res" -A "$out/assets" -I "$jar" \
+"$bt/aapt" package -f -M "$out/AndroidManifest.xml" --debug-mode -S "$out/res" -A "$out/assets" -I "$jar" \
     -0 payload -0 zip -F "$out/unsigned.apk"
 python3 -I - "$out" <<'PY'
 import sys, zipfile
@@ -169,7 +185,7 @@ with zipfile.ZipFile(out / 'unsigned.apk', 'a', compression=zipfile.ZIP_DEFLATED
     for p in sorted((out / 'lib').rglob('[!.]*.so')): z.write(p, str(p.relative_to(out)))
 PY
 "$bt/zipalign" -f 4 "$out/unsigned.apk" "$out/aligned.apk"
-key=$final/test.keystore
+key=${MT_KEYSTORE:-$final/test.keystore}
 [[ -f $key ]] || keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias test \
     -dname 'CN=Metaphor Android test build' -keyalg RSA -keysize 2048 -validity 10000
 "$bt/apksigner" sign --ks "$key" --ks-pass pass:android --key-pass pass:android --out "$out/Metaphor-Android-debug.apk" "$out/aligned.apk"

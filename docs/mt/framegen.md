@@ -59,3 +59,30 @@ Not linked into libbbgpu/bb-probe, not run.
 ## To try on the device
 Log: "Bloodframe: ... x2", "LSFG: paused while a movie plays" at a movie and "resumed" after, BB_LSFG_STATS=1 for rates
 (30 + 30), BB_LSFG_LATENCY=1 for the delay, a loading screen, a menu at 60, the guard with flow 1.0 in a heavy place.
+
+## Native FG on the page (PORT-PAD3)
+A model beside Bloodframe's: `lsfg_model=native` with `lsfg_multiplier` 2 (3 and 4 count as 2). The engine is libbbgpu's own
+(`upscale/vk_native_fg.h`); `Lossless.dll`, flow scale, performance and FP16 have no part in it. The app and the launch script write
+`multiplier=0` into `lsfg.state` and `native_fg=1` into `graphics.state`, so only one engine runs. The screen's rate is limit x 2.
+
+At a start with it `run-metaphor.sh` also sets, unless something else says so:
+
+| variable | value | |
+|---|---|---|
+| `BB_NATIVE_FG_LAYER` | 1 | the interface in a layer of its own |
+| `BB_NATIVE_FG_WORLD` | 2 | speech bubbles and floating words in theirs; 2: four samples a pixel, 1: one, 0: in the scene |
+| `BB_NATIVE_FG_WORDS` | 1 | with WORLD 0: words move by their own depth |
+| `BB_SCENE_OBJECT_MOTION`, `BB_OBJECT_MOTION_MATCH` | 1, 3 | the figures' own motion |
+| `BB_NATIVE_FG_LOG` | 1 | what is drawn after the scene, three times in the log |
+| `BB_CACHE_TAG` | -nfg1 | shaders and pipelines apart from the cache used without it |
+
+Another value: a line `BB_NATIVE_FG_WORLD=1` in `Metaphor/native-fg.txt` of shared storage (first line a comment; these names, also
+`BB_NATIVE_FG`, `_RULES`, `_UI`, `_FRAMES` and `BB_ARENA_READ`; numbers only), read at each start with Native FG chosen; or an `export` in
+`bionic-local.sh`, which wins. The log says each value taken ("Native FG: NAME=value"). Live, by hand: `native_fg_layer`,
+`native_fg_world` in `graphics.state`. **A new switch of the engine:** one more `NAME:value` in the script's list, its line here and in
+`tests/mt/test_run_script.sh`.
+
+What does not apply with other settings is said on the page (`GraphicsRule.nativeLimits`): without an upscaler (or TAA) nothing is
+generated; the layer for bubbles and words needs GSR 1 below the native preset at 16:9 and 1080p or more; the interface's layer
+1080p or more. When Native FG is turned off in a running game, `graphics.state` also turns off the words' layer and the figures' motion;
+their work at the game's start stays until the next one.

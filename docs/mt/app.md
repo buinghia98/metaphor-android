@@ -186,7 +186,7 @@ memory and time; jobs capped at 3). No problem report, save-folder choice, drive
 | Graphics chip busy within each frame | `submit_within_frame` | 1 | `BB_SUBMIT_EVERY=0` |
 | Distant models: exact / simpler | `distant_models` | exact | `BB_MESH_LOD=all BB_MESH_LOD_NOMINAL=1` |
 
-Already on the page: upscaler off / FSR 3.1 / GSR 2 / TAAU with four presets; frame limit 30, 40, 60, 90, 120.
+Already on the page: upscaler off / FSR 3.1 / GSR 2 / TAAU / GSR 1 (`sgsr1`) with five presets; frame limit 30, 40, 60, 90, 120.
 Frame generation is the Bloodframe page (the FSR 3.1 switch stays hidden: the runtime has none for this title).
 
 memory and time; jobs capped at 3). No problem report, driver download or PKG damage check.
@@ -259,12 +259,16 @@ Graphics page (keys of `metaphor.ini`):
 | `aspect_ratio` | hidden, 16:9 | other ratios need hooks in the game's code that this title does not have (`SettingsDialog.java`, `Title.PATCHES`) |
 | `texture_quality` | live | textures that change are made again (`texture_cache.cpp`) |
 | `distant_models` | live | asked at each draw (`vk_mesh_lod.cpp`); experimental |
-| `frame_generation` (FSR 3.1) | hidden, no effect | `runtime_title.c` unsets `BB_FRAME_GEN` for this title; a hand-set 1 only changes the screen rate the app asks for and locks the Bloodframe page |
+| `frame_generation` (FSR 3.1) | hidden, no effect | `runtime_title.c` unsets `BB_FRAME_GEN` for this title; a hand-set 1 only changes the screen rate the app asks for and, with `upscaler=fsr3`, locks the Bloodframe page |
 
 Bloodframe page: `lsfg_multiplier`, `lsfg_model`, `lsfg_flow_scale`, `lsfg_performance`, `lsfg_fp16` and the choice of
 `Lossless.dll` are live: the page writes `lsfg.state` and the presenting thread makes frame generation anew between
 two frames (`vk_presenter.cpp` `PollLsfgState`, `ApplyLsfgState`); `FindDll` looks for the file again each time
 (`bb_lsfg_state.cpp`). `BB_LSFG_*` tuning variables are read from the environment at the start.
+
+Native FG (`lsfg_model=native`, `framegen.md`): live when the game was started with it; chosen in a game started without it, it
+waits for the next start, the page offers the restart and the menu's Bloodframe row says "After a restart"
+(`GraphicsRule.nativeWaits`). Lines of `graphics.state` that no page knows (written by hand for a test) stay when a page writes it.
 
 Side menu (the app's own preferences unless a key is named):
 

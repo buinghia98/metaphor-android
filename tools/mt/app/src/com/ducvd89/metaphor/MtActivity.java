@@ -192,7 +192,7 @@ public final class MtActivity extends Activity {
         setup.addView(box);
         setupPage=new MtSheetView(this,() -> {
             MtPage p=new MtPage();
-            p.form=MtPage.FULL; p.title=Title.FULL; p.prefer="Start the game";
+            p.form=MtPage.FULL; p.title=Title.FULL+(UpdateSource.BESIDE ? " (test build)" : ""); p.prefer="Start the game";
             MtDress.mirror(box,p);
             return p;
         },() -> {},250);
@@ -610,15 +610,16 @@ public final class MtActivity extends Activity {
         return null;
     }
     private boolean frameGenReady() {
-        return "mako".equals(FrameGenDialog.model(setting("lsfg_model"))) ? MakoModel.installed(new File(BASE)) : losslessDll()!=null;
+        String model=FrameGenDialog.model(setting("lsfg_model"));
+        if (GraphicsRule.NATIVE.equals(model)) return true;
+        return "mako".equals(model) ? MakoModel.installed(new File(BASE)) : losslessDll()!=null;
     }
     /** The screen runs at a whole multiple of the frame rate limit (times the frame generation multiplier), so that each
      *  picture stays as long as the next: 30 on 60 Hz, 40 on 120, 90 on 90. The smallest such mode of this resolution,
      *  else the fastest. screen_rate=system in the settings file leaves the screen as the system has it (not for frame
      *  generation). */
     private void pickRefreshRate() {
-        String lsfg=setting("lsfg_multiplier");
-        int frames=lsfg!=null && lsfg.matches("[234]") && frameGenReady() ? Integer.parseInt(lsfg) : "1".equals(setting("frame_generation")) ? 2 : 1;
+        int frames=GraphicsRule.pictures(settings().read(),frameGenReady());
         String limit=setting("fps_limit");
         final float target=frames*(limit!=null && limit.matches("40|45|60|90|120") ? Integer.parseInt(limit) : "0".equals(limit) ? 1000 : 30);
         final boolean choose=frames>1 || (!"0".equals(limit) && !"system".equals(setting("screen_rate")));
@@ -683,11 +684,12 @@ public final class MtActivity extends Activity {
         item("Show FPS",counter ? "On" : "Off",() -> { settings().showFps(!counter); fillDrawer(); });
         MtPage.Row cheats=item("Cheats","EXP, money and MAG",() -> { subPage="Cheats"; fillDrawer(); });
         cheats.value=Cheats.summary(this::setting);
-        item("Bloodframe","Frame generation: "+FrameGenDialog.summary(setting("frame_generation"),setting("upscaler"),setting("lsfg_multiplier"),
+        MtPage.Row generation=item("Bloodframe","Frame generation: "+FrameGenDialog.summary(setting("frame_generation"),setting("upscaler"),setting("lsfg_multiplier"),
             setting("lsfg_model"),frameGenReady()),() -> {
                 closeDrawer();
                 new FrameGenDialog(this,settings(),new File(BASE,"lsfg.state"),lossless,this::pickRefreshRate).show();
             });
+        if (GraphicsRule.frameGenMark(waiting)!=null) generation.value=GraphicsRule.frameGenMark(waiting);
         int legend=ButtonNames.style(setting(ButtonNames.KEY));
         item("Button legend",ButtonNames.TITLES[legend]+": "+ButtonNames.faces(legend),() -> { closeDrawer(); pickLegend(); })
             .value=ButtonNames.TITLES[legend];
@@ -779,6 +781,8 @@ public final class MtActivity extends Activity {
         String version="";
         try { version=" "+getPackageManager().getPackageInfo(getPackageName(),0).versionName; } catch (Exception ignored) {}
         Dress.show(new AlertDialog.Builder(this).setTitle("About").setMessage(Title.FULL+version+"\nAndroid port by ducvd89@gmail.com\n\n"
+            +(UpdateSource.BESIDE ? "A changed test build, not made or supported by the port's author.\n\n" : "")
+            +"Based on bbport by deadinside28 \u2014 https://github.com/deadinside28/bloodborne_pc\n\n"
             +"Free software under GPL-3.0-or-later. No game files are included.")
             .setNegativeButton("Licenses",(d,w) -> licenses()).setPositiveButton("Close",null).create());
     }

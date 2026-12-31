@@ -110,9 +110,10 @@ final class SettingsDialog {
         {"cheat_items","Infinite blood vials and items","Using a blood vial, bullet or other item leaves its count as it was "
             +"(items moved to storage or given away stay too)","0"},
     };
-    private static final String[] UPSCALER_VALUES=Title.TAAU ? new String[]{"off","fsr3","gsr2","taau"} : new String[]{"off","fsr3","gsr2"};
+    private static final String[] UPSCALER_VALUES=Title.TAAU ? new String[]{"off","fsr3","gsr2","taau","sgsr1"} : new String[]{"off","fsr3","gsr2"};
     private static final String[] UPSCALER_NAMES=Title.TAAU ? new String[]{"Off","FSR 3.1",
-        "Snapdragon GSR 2\nQualcomm's upscaler made for Adreno; lighter than FSR 3.1","TAAU\nTemporal upscaling"} : new String[]{"Off","FSR 3.1",
+        "Snapdragon GSR 2\nQualcomm's upscaler made for Adreno; lighter than FSR 3.1","TAAU\nTemporal upscaling",
+        "Snapdragon GSR 1\nSharpens each picture by itself: the lightest one, without trails"} : new String[]{"Off","FSR 3.1",
         "Snapdragon GSR 2\nQualcomm's upscaler made for Adreno; lighter than FSR 3.1"};
     private static final int FSR3=1;
     private static final String[] AA_VALUES={"off","smaa","taa"};
@@ -197,11 +198,15 @@ final class SettingsDialog {
         }
         return d[0]*9>d[1]*16 ? new int[]{d[1]*16/9&~1,d[1]} : new int[]{d[0],d[0]*9/16&~1};
     }
-    private void tellGame() {
+    void restartGame() { restart.run(); }
+    void tellGame() {
         Map<String,String> now=read();
         // A change of the picture's shape waits for the restart: the running game keeps its size.
         if (GraphicsRule.pending(running,now).contains("output_res")) now.put("output_res",running.get("output_res"));
-        try { SafeWrite.write(new File(file.getParentFile(),"graphics.state"),GraphicsRule.state(now,fitted()[0],fitted()[1])); }
+        File state=new File(file.getParentFile(),"graphics.state");
+        String before=null;
+        if (running!=null) try { before=SafeWrite.readText(state); } catch (java.io.IOException ignored) {}
+        try { SafeWrite.write(state,GraphicsRule.state(now,fitted()[0],fitted()[1],running,before)); }
         catch (java.io.IOException e) { android.util.Log.w("Metaphor","graphics.state: "+e); }
     }
     /** metaphor.ini as the running game was started with it (the other title; null: no game). */
@@ -342,6 +347,7 @@ final class SettingsDialog {
         // FSR 3.1 and Lossless Scaling frame generation: one at a time. Lossless Scaling is set in the
         // Frame generation menu and applies at once; while it is on this switch is off and locked.
         final boolean lossless=get("lsfg_multiplier","0").matches("[234]");
+        final boolean nativeOn=GraphicsRule.nativeFg(values);
         final Switch frameGen=toggle(box,"FSR 3.1 frame generation",!lossless && "1".equals(get("frame_generation","0")));
         TextView frameGenNote=new TextView(activity); frameGenNote.setTextSize(13); frameGenNote.setAlpha(0.7f);
         frameGenNote.setText("Shows a generated frame between each two (about twice the frames on screen); "
@@ -364,12 +370,23 @@ final class SettingsDialog {
             for (int i=0;i<presets.getChildCount();++i) presets.getChildAt(i).setEnabled(on);
             frameGen.setEnabled(upscaler==FSR3 && !lossless);
             for (int i=0;i<aa.getChildCount();++i) aa.getChildAt(i).setEnabled(!on);
-            aaNote.setText(on ? "The upscaler smooths the edges; the game's SMAA stays on top of it unless Effects says Reduced or Low."
+            aaNote.setText("sgsr1".equals(UPSCALER_VALUES[Math.max(0,upscaler)]) ? "Snapdragon GSR 1 smooths no edges: the game's SMAA does it, before the picture is enlarged."
+                : on ? "The upscaler smooths the edges; the game's SMAA stays on top of it unless Effects says Reduced or Low."
                 : "SMAA is the game's own edge smoothing. TAA smooths over several frames at the render resolution: steadier "
                     +"thin lines, a little softer, and it costs more than SMAA. Off saves a little time and leaves edges jagged.");
             presetNote.setText(on ? "Lower is faster; the upscaler fills the screen." : Title.PATCHES ? "Without upscaling the game renders at the output resolution."
                 : "Without upscaling the game renders at the output resolution, at most 1920×1080.");
+            if (!Title.PATCHES && nativeOn) {
+                Map<String,String> as=new LinkedHashMap<>(values);
+                as.put("upscaler",UPSCALER_VALUES[Math.max(0,upscaler)]); as.put("preset",String.valueOf(Math.max(0,checkedIndex(presets))));
+                int[] picked=sizes.get(Math.max(0,checkedIndex(outputs)));
+                as.put("output_res",checkedIndex(outputs)==0 ? "native" : picked[0]+"x"+picked[1]);
+                as.put("aa",AA_VALUES[Math.max(0,checkedIndex(aa))]);
+                String limits=GraphicsRule.nativeLimits(as);
+                if (!limits.isEmpty()) presetNote.append("\n\nNative FG is on. "+limits);
+            }
         };
+        presets.setOnCheckedChangeListener(upscaling); aa.setOnCheckedChangeListener(upscaling);
         upscalers.setOnCheckedChangeListener(upscaling); outputs.setOnCheckedChangeListener(upscaling);
         aspects.setOnCheckedChangeListener((g,id) -> { fillOutputs.run(); upscaling.onCheckedChanged(upscalers,0); });
         upscaling.onCheckedChanged(upscalers,0);
