@@ -2321,20 +2321,19 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             }
             AmdGpu::Buffer constants{};
             std::array<u32, 16> world{};
-            if (!title_moves && vs.UserData().size() >= 8) {
+            bool read = false;
+            if (vs.UserData().size() >= 8) {
                 std::memcpy(&constants, vs.UserData().data() + 4, sizeof(constants));
-                if (constants.GetSize() >= 64 &&
-                    ReadGuestWords(this, constants.base_address, world.data(), 16)) {
-                    title_moves = object_motion->Moving({.shader = vs.pgm_hash,
-                                                         .geometry = geometry,
-                                                         .indices = index_address,
-                                                         .index_count = regs.num_indices,
-                                                         .instances = instances,
-                                                         .first_instance = first_instance},
-                                                        XXH3_64bits(world.data(), sizeof(world)),
-                                                        anchor);
-                }
+                read = constants.GetSize() >= 64 &&
+                       ReadGuestWords(this, constants.base_address, world.data(), 16);
             }
+            title_moves = object_motion->TitleMoves({.shader = vs.pgm_hash,
+                                                     .geometry = geometry,
+                                                     .indices = index_address,
+                                                     .index_count = regs.num_indices,
+                                                     .instances = instances,
+                                                     .first_instance = first_instance},
+                                                    read ? &world : nullptr, title_moves, anchor);
             title_moving += title_moves;
         }
         if (title_motion ? title_moves : !gated || object_motion->Moving({.shader = vs.pgm_hash,

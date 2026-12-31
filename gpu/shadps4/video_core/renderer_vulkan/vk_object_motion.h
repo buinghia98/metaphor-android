@@ -9,6 +9,7 @@
 
 #include <array>
 #include "video_core/renderer_vulkan/motion_history.h"
+#include "video_core/renderer_vulkan/motion_places.h"
 
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
@@ -39,6 +40,11 @@ public:
     bool Moving(const Motion::History::GateKey& key, u64 palette, Motion::Anchor anchor = {}) {
         return history.Moving(key, palette, anchor);
     }
+    /// PORT-PAD3, a title's draw, before its PrepareDraw: whether it moves by itself. `world`: its matrix local to world, null
+    /// when that cannot be read; `skinned`: the chip wrote its vertices. By its place (motion_places.h), or by its turn
+    /// among its equals (as before; graphics.state object_motion=2, BB_OBJECT_MOTION_PLACE=0).
+    bool TitleMoves(const Motion::History::GateKey& key, const Motion::Places::World* world, bool skinned,
+                    Motion::Anchor anchor);
     /// Index range and topology hash of an indexed draw, reused across frames.
     template <class Scan>
     Motion::IndexRangeCache::Result IndexRange(const Motion::IndexRangeCache::Key& key,
@@ -104,6 +110,14 @@ private:
     static constexpr u32 PositionsPerFrame = 4u << 20;
     Motion::History history{PositionsPerFrame};
     Motion::IndexRangeCache index_ranges;
+    Motion::Places places;
+    bool by_place = true;   ///< this frame
+    u64 object = 0;         ///< the draw's, for its PrepareDraw; 0: by its turn
+    struct Turns {
+        u64 rest{}, skinned{}, unread{}, frames{}, cycles{};
+    } turns; ///< since the last report; rest: things at rest that their turn would have given a vector
+    bool report = false;
+    void ReportPlaces();
     std::array<u64, FrameSlots> params_ticks{};
     vk::Buffer params_buffer{};
     VmaAllocation params_allocation{};

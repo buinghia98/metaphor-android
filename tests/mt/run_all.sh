@@ -178,6 +178,7 @@ t_label_guard() { build CXX20 -Igpu/shim tests/test_label_guard.cpp && run; }
 t_cloth_time() { build CXX20 -Igpu/shim tests/test_cloth_time.cpp && run; }
 t_vram_retry() { build CXX20 -Igpu/shadps4 tests/test_vram_retry.cpp && run; }
 t_motion_history() { build CXX20 -I. tests/test_motion_history.cpp && run; }
+t_motion_places() { build CXX20 -I. -Igpu/shadps4 tests/test_motion_places.cpp && run; }
 t_ui_composition() { build CXX20 -I. tests/test_ui_composition.cpp && run; }
 t_cp_decoder() { build CXX20 -Igpu/cp tests/test_cp_decoder.cpp gpu/cp/cp_decoder.cpp && run; }
 t_gpl_precompile() { build CXX20 -Igpu/shadps4 tests/test_gpl_precompile.cpp gpu/shadps4/video_core/renderer_vulkan/vk_gpl_precompile.cpp && run; }
@@ -271,7 +272,7 @@ done
 # The long ones (over about 5 s), started first.
 LONG="py_prepare_native pad_latch gcn_spirv android_mods py_mods_android"
 TESTS="$LONG atlas content fiber file_mods font guest_cpu idle_textures ime io_audio io_files io_rtc json zlib kernel_more mt_services title guide_state net_threads
-thread_start addon_turns online runtime sema tex_home uma_granules pace pad pause_clock mt_pad_bridge mouse_input bbperf memory_tables hot_gpu_write texture_reuse button_legend legend_prompt memory_search growth_maps axis_watch label_guard heap_check cheats physx_lists cloth_time vram_retry motion_history ui_composition cp_decoder gpl_precompile pipeline_ahead pass_load screen_shape fill_shader cp_fastpath settings live real_output gpu_bytes upscale_record scene_prepass upscaler_support scene_math_taau aot_native
+thread_start addon_turns online runtime sema tex_home uma_granules pace pad pause_clock mt_pad_bridge mouse_input bbperf memory_tables hot_gpu_write texture_reuse button_legend legend_prompt memory_search growth_maps axis_watch label_guard heap_check cheats physx_lists cloth_time vram_retry motion_history motion_places ui_composition cp_decoder gpl_precompile pipeline_ahead pass_load screen_shape fill_shader cp_fastpath settings live real_output gpu_bytes upscale_record scene_prepass upscaler_support scene_math_taau aot_native
 aot_patchers aot_strict aot_variants guest_code_hooks gpu_vulkan aot_so_check recomp_abi recomp_x86_ops recomp_pkgs recomp_game_checks
 mt_framegen place arena_read power draw_prep android_native_cpu android_nav mt_app mt_saves mt_update mt_ime_bridge mt_dialog_bridge mt_pkg mt_run_script mt_guide mt_graphics mt_fonts mt_guide_live mt_menu mt_pause mt_controls mt_apk mt_abi mt_prepare py_shader_host
 $(for p in $PYTESTS; do [[ " $LONG " == *" $p "* ]] || printf '%s ' "$p"; done)"

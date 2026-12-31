@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include <vk_mem_alloc.h>
+#include <xxhash.h>
 #include "bbport_live.h"
 #include "bbport_settings.h"
 #include "bbport_toggles.h"
@@ -145,6 +146,14 @@ void ObjectMotion::OnFrameStart() {
         history.stats = {};
     }
     history.NextFrame();
+    ReportPlaces();
+    places.NextFrame();
+    static const bool wanted = [] {
+        const char* env = std::getenv("BB_OBJECT_MOTION_PLACE");
+        return !env || env[0] != '0';
+    }();
+    by_place = wanted && BbLive::object_motion.load(std::memory_order_relaxed) != 2;
+    object = 0;
     ++frame;
     if (frame % Motion::IndexRangeCache::Unused == 0) {
         index_ranges.Trim(frame);
@@ -173,7 +182,57 @@ void ObjectMotion::OnFrameStart() {
     });
 }
 
-u32 ObjectMotion::PrepareDraw(const DrawInfo& draw, Motion::Anchor anchor) {
+bool ObjectMotion::TitleMoves(const Motion::History::GateKey& key, const Motion::Places::World* world,
+                              bool skinned, Motion::Anchor anchor) {
+    object = 0;
+    turns.skinned += skinned;
+    turns.unread += !world;
+    if (!world) {
+        return skinned;
+    }
+    // (both are kept up, so that the rule can be changed while the game runs, and for the report)
+    const bool by_turn =
+        !skinned && history.Moving(key, XXH3_64bits(world->data(), sizeof(*world)), anchor);
+    const u64 from = report ? BbCpu::Cycles() : 0;
+    const auto found = places.Find(key, *world);
+    if (report) turns.cycles += BbCpu::Cycles() - from;
+    turns.rest += found.rest && by_turn;
+    if (!by_place) {
+        return skinned || by_turn;
+    }
+    object = found.object;
+    return skinned || (found.known && !found.rest);
+}
+
+void ObjectMotion::ReportPlaces() {
+    report = BbStats::enabled || [] {
+        static const char* const env = std::getenv("BB_NATIVE_FG_LOG");
+        return env && env[0] == '1';
+    }();
+    if (++turns.frames < 150 || !report) {
+        return;
+    }
+    const auto& s = places.stats;
+    if (s.draws) {
+        const double n = double(turns.frames);
+        std::printf("Object places (%s), a frame: %.1f draws, %.1f with equals, %.1f at rest, %.2f of them moving by their turn, "
+                    "%.1f moving (at most %.1f units), %.2f new, %.2f too far from any equal, %.1f skinned, %.1f unread; %.1f us\n",
+                    by_place ? "used" : "not used", s.draws / n, s.equals / n, s.rest / n, turns.rest / n, s.moved / n,
+                    s.farthest, s.fresh / n, s.refused / n, turns.skinned / n, turns.unread / n,
+                    double(turns.cycles) * 1000.0 / double(BbCpu::MicrosToCycles(1000)) / n);
+    }
+    places.stats = {};
+    turns = {};
+}
+
+u32 ObjectMotion::PrepareDraw(const DrawInfo& title_draw, Motion::Anchor anchor) {
+    // PORT-PAD3: known by its place: the object's number stands for its turn, and its vertex buffers' addresses.
+    DrawInfo draw = title_draw;
+    if (object) {
+        draw.geometry = object;
+        anchor = {};
+        object = 0;
+    }
     if (!enabled || BbToggle::Disabled(1u << 29) || params_used >= ParamsPerFrame) {
         return 0;
     }
