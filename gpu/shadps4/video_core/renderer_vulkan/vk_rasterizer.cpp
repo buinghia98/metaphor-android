@@ -5989,7 +5989,9 @@ std::optional<std::pair<SceneTargets::Target, vk::Extent2D>> Rasterizer::ShownPr
 }
 
 RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
-    world_row_height = world_row = 0; // PORT-PAD3
+    // PORT-PAD3: for every word, also when the render state below is the last draw's (the memo skips the full path).
+    world_row_height = world_layer && world_layer->Rows() > 1 && IntoWorld(pipeline->GetGraphicsKey()) ? s32(world_layer->Size().height) : 0;
+    world_row = 0;
     BB_SECTION(BeginRendering);
     // bbport: RenderStateMemo (see BeginMemo).
     const bool memo_on = !BbToggle::Disabled(BbToggle::RenderStateMemo) && !FrameCapture::Active();
@@ -6462,8 +6464,6 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         const auto one = world_layer->Size();
         target_scale = {float(one.width) / 1920.0f, float(one.height) / 1080.0f};
         push_data.scene_size = one.width == 1920 ? 0 : SceneResolution::Pack(one);
-        world_row_height = world_layer->Rows() > 1 ? s32(one.height) : 0;
-        world_row = 0;
     } else if (key.motion_vectors) {
         object_motion->Attach(state, state.width, state.height);
         if (native_fg && WordWithVectors(key)) native_fg->NoteWord(); // PORT-PAD3
