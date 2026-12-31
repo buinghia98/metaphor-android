@@ -21,6 +21,9 @@ static constexpr u32 PipelineKeyVersion = 5u; // bbport: Info layout (ImageResou
 
 namespace Vulkan {
 
+/// PORT-PAD3: stored pipelines read after a refused one whose shaders were still selected (WarmUp's line in the log).
+static u32 left_over_stages = 0;
+
 void RegisterPipelineData(const ComputePipelineKey& key,
                           ComputePipeline::SerializationSupport& sdata) {
     if (!Storage::DataBase::Instance().IsOpened()) {
@@ -235,6 +238,18 @@ bool GraphicsPipeline::SerializationSupport::Deserialize(Serialization::Archive&
 bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
     sel.fetch_shader.reset(); // bbport: set by its stages only (LoadShaderMeta)
     sel.graphics_key.Deserialize(ar);
+    // PORT-PAD3: so are its programs. A stored pipeline that is refused half-way (a motion vertex shader, after its
+    // fragment shader was read) left them here, and the next one without a fragment shader took the other's: depth-only
+    // passes then drew with a foreign one. No shadow of buildings, and figures without their depth pre-pass showed what
+    // is behind them, others at every start (the order of the files).
+    for (u32 i = 0; i < MaxShaderStages; ++i) {
+        if (!sel.graphics_key.stage_hashes[i] && sel.infos[i]) {
+            ++left_over_stages;
+            break;
+        }
+    }
+    sel.infos.fill(nullptr);
+    sel.modules.fill(nullptr);
 
     GraphicsPipeline::SerializationSupport sdata{};
     sdata.Deserialize(ar);
@@ -471,6 +486,9 @@ void PipelineCache::WarmUp() {
     }
 
     LOG_INFO(Render, "Preloaded {} pipelines", num_pipelines);
+    if (left_over_stages) {
+        std::printf("GPU: warm-up: %u stored pipelines kept clear of a refused one's shaders\n", left_over_stages);
+    }
     if (num_total_pipelines > num_pipelines) {
         LOG_WARNING(Render, "{} stale pipelines were found. Consider re-generating the cache",
                     num_total_pipelines - num_pipelines);
