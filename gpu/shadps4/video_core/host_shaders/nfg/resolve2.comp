@@ -118,7 +118,11 @@ vec3 cr9(sampler2D s, vec2 x, vec2 sz) {   // Catmull-Rom at pixel index coordin
     vec3 r = (textureLod(s, vec2(t0.x, t0.y), 0.0).rgb * w0.x + textureLod(s, vec2(t12.x, t0.y), 0.0).rgb * w12.x + textureLod(s, vec2(t3.x, t0.y), 0.0).rgb * w3.x) * w0.y
            + (textureLod(s, vec2(t0.x, t12.y), 0.0).rgb * w0.x + textureLod(s, vec2(t12.x, t12.y), 0.0).rgb * w12.x + textureLod(s, vec2(t3.x, t12.y), 0.0).rgb * w3.x) * w12.y
            + (textureLod(s, vec2(t0.x, t3.y), 0.0).rgb * w0.x + textureLod(s, vec2(t12.x, t3.y), 0.0).rgb * w12.x + textureLod(s, vec2(t3.x, t3.y), 0.0).rgb * w3.x) * w3.y;
+#ifdef LAYERS
+    return clamp(r, 0.0, 2.0); // (past white: layers.glsl, BareMost)
+#else
     return clamp(r, 0.0, 1.0);
+#endif
 }
 vec4 st(vec3 c) { return vec4(floor(c * 255.0 + 0.5) / 255.0, 1.0); }   // an explicitly rounded store (the UNORM conversion is then exact)
 void main() {

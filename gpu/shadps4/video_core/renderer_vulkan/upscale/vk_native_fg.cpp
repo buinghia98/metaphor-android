@@ -162,7 +162,7 @@ struct NativeFg::Impl {
     struct Slot {
         Picture z, dz, v, e, df; ///< render size: depth, dilated depth and vectors, edge distance, dither region
         Picture pre;             ///< display size: the frame without interface
-        Picture bare;            ///< 1920x1080, with layers: the picture before the tint, sRGB code of 10 bits
+        Picture bare;            ///< 1920x1080, with layers: the picture before the tint, sRGB code, past 1 too
         u64 bare_of = 0;
         u64 scene_of = 0, pre_of = 0, whole_of = 0, no_vectors_of = 0;
         float curve = 0.0f; ///< `pre` was made with it
@@ -493,7 +493,7 @@ struct NativeFg::Impl {
         if (over.view) return;
         scheduler.EndRendering();
         bytes = 0;
-        for (auto& s : slots) Make(s.bare, vk::Format::eA2B10G10R10UnormPack32, GameWidth, GameHeight);
+        for (auto& s : slots) Make(s.bare, vk::Format::eR16G16B16A16Sfloat, GameWidth, GameHeight);
         Make(over, vk::Format::eR16G16B16A16Sfloat, GameWidth, GameHeight, true);
         for (auto& t : tint) Make(t, vk::Format::eR16G16B16A16Sfloat, TintWidth, TintHeight, true);
         for (u32 i = 0; const Picture* p : {&over, &tint[0], &tint[1]}) {

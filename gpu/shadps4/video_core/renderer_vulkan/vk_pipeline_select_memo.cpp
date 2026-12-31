@@ -307,17 +307,8 @@ bool PipelineCache::LayerBlend(const Regs& regs, const Shader::Info* fs, AmdGpu:
     if (!fs || fs->mrt_mask != 1 || !target || target.GetDataFmt() != AmdGpu::DataFormat::Format16_16_16_16 ||
         target.GetNumberFmt() != AmdGpu::NumberFormat::Float || target.Pitch() < 1920 || target.Pitch() > 2048 || target.Height() < 1080 ||
         target.Height() > 1152 || target.NumSamples() != 1 || order.g != AmdGpu::CompSwizzle::Green ||
-        order.a != AmdGpu::CompSwizzle::Alpha ||
-        regs.color_control.rop3 != AmdGpu::ColorControl::LogicOp::Copy || regs.color_shader_mask.GetMask(0) != 0xf ||
+        order.a != AmdGpu::CompSwizzle::Alpha || regs.color_control.rop3 != AmdGpu::ColorControl::LogicOp::Copy || regs.color_shader_mask.GetMask(0) != 0xf ||
         regs.stage_enable.raw != AmdGpu::ShaderStageEnable::VgtStages::Vs) {
-        static std::atomic<u32> told{0};
-        if (told.fetch_add(1, std::memory_order_relaxed) < 12) {
-            std::printf("Native FG: not the interface's picture or no draw into it alone: outputs %x format %u.%u pitch %u height %u "
-                        "samples %u plain order %d rop %x shader mask %x stages %x\n",
-                        fs ? u32(fs->mrt_mask) : 0u, u32(target.GetDataFmt()), u32(target.GetNumberFmt()), target.Pitch(),
-                        target.Height(), target.NumSamples(), int(order == AmdGpu::IdentityMapping),
-                        u32(regs.color_control.rop3), regs.color_shader_mask.GetMask(0), u32(regs.stage_enable.raw));
-        }
         return false;
     }
     const u32 mask = regs.color_target_mask.GetMask(0);
