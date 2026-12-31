@@ -39,6 +39,7 @@ public:
         Other,   ///< none that a layer can hold, or not known
         Fills,   ///< its pipeline writes the layer too
         Tint,    ///< the game's tint of the whole picture
+        Nothing, ///< no colour comes of it (a mask set back to nothing): `color` may be an earlier draw's
         Late,    ///< the layer could hold it, but its pipeline was chosen before there was one
     };
     /// Interface draws take the pipelines that fill the layer (the thread that chooses pipelines).
@@ -79,9 +80,10 @@ public:
     /// A tint known by its number of indices alone: counted for the log.
     void NoteGrid() noexcept;
     /// A draw whose targets are resolved. `after_scene`: the scene has ended; `interface`: a 2D draw.
+    /// `swapped`: red and blue are changed over in its target.
     /// `box`: what an interface draw covers of 1920x1080, when it is known.
     void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,
-                const BbUi2D::Box& box, LayerDraw layer = LayerDraw::Other);
+                const BbUi2D::Box& box, LayerDraw layer = LayerDraw::Other, bool swapped = false);
     /// Whether OnDraw has a use for an interface draw's box now.
     [[nodiscard]] bool WantsBox() const noexcept;
     /// `real`, the finished frame (General, sampled), into `to` (undefined content, transfer destination; left in

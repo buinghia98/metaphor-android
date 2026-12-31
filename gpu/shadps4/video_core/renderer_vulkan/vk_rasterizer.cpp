@@ -886,12 +886,14 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
         }
         using Kind = NativeFg::LayerDraw;
         const auto* vs = &pipeline->GetStage(Shader::SwStage::Vertex);
-        const Kind kind = WithLayer(key)                               ? Kind::Fills
+        const Kind kind = !key.mrt_mask                                ? Kind::Nothing
+                          : WithLayer(key)                               ? Kind::Fills
                           : !flat                                      ? Kind::Other
                           : TintHolds(regs, vs, ps)                    ? Kind::Tint
                           : !PipelineCache::TintGrid(regs, vs, ps) && PipelineCache::LayerBlend(regs, ps) ? Kind::Late
                                                                        : Kind::Other;
-        native_fg->OnDraw(draw, color, true, flat, box, kind);
+        native_fg->OnDraw(draw, color, true, flat, box, kind,
+                          regs.color_buffers[0].Swizzle().r == AmdGpu::CompSwizzle::Blue);
         if (native_fg->TakeUnknown()) {
             const auto& blend = regs.blend_control[0];
             std::printf("Native FG: no layer holds the draw vs %08llx ps %08llx n %u 2D %d: write %x blend %u color %u %u %u "

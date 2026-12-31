@@ -106,7 +106,7 @@ struct FillPush { s32 iw, ih, iters; u32 flags, imask; };
 struct StaticPush { s32 W, H, iw, ih, hw, hh; float t, mvx, mvy, ratio, kx, ky, sx, sy; u32 flags; };
 struct ResolvePush { s32 W, H, iw, ih; float t, mvx, mvy, ratio, tol, feather, ew, eh; u32 flags; };
 struct SnapPush { s32 W, H; float c; };
-struct BarePush { s32 W, H; };
+struct BarePush { s32 W, H; u32 swapped; };
 struct LayersPush { s32 W, H, each; float c; u32 parts, off, view; };
 struct ResolveLayersPush { ResolvePush plain; float curve; u32 parts; };
 struct ComposePush { s32 W, H; float c; u32 flags, off; float thr; };
@@ -175,6 +175,7 @@ struct NativeFg::Impl {
     Picture key, pick;          ///< render size
     Picture layer, gen, s1, sw; ///< display size, the static weights a quarter of it a side
     Picture unused;
+    std::array<vk::UniqueImageView, 3> swapped_views; ///< of `over` and `tint`, to read them where red and blue are changed over
     Picture over, tint[2];      ///< the interface's layer; the tint over black and over white
     HostBuffer stats;
     std::vector<vk::Image> fresh; ///< made and still to be brought to General
@@ -198,7 +199,7 @@ struct NativeFg::Impl {
     struct Laying {
         u64 begun = 0;            ///< the frame whose layer it is
         u32 fills = 0, tints = 0; ///< draws into the layer, tints under it
-        bool unknown = false, late = false, tint_now = false, tell = false;
+        bool swapped = false, unknown = false, late = false, tint_now = false, tell = false;
     } lay;
     int level = 0;
     bool building = false;
@@ -495,6 +496,15 @@ struct NativeFg::Impl {
         for (auto& s : slots) Make(s.bare, vk::Format::eA2B10G10R10UnormPack32, GameWidth, GameHeight);
         Make(over, vk::Format::eR16G16B16A16Sfloat, GameWidth, GameHeight, true);
         for (auto& t : tint) Make(t, vk::Format::eR16G16B16A16Sfloat, TintWidth, TintHeight, true);
+        for (u32 i = 0; const Picture* p : {&over, &tint[0], &tint[1]}) {
+            swapped_views[i++] = Check(device.createImageViewUnique({
+                .image = vk::Image(p->image),
+                .viewType = vk::ImageViewType::e2D,
+                .format = vk::Format::eR16G16B16A16Sfloat,
+                .components = {.r = vk::ComponentSwizzle::eB, .b = vk::ComponentSwizzle::eR},
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            }));
+        }
         Settle();
         std::printf("Native FG: the interface's layers %ux%u, tint %ux%u, %.0f MB\n", GameWidth, GameHeight, TintWidth,
                     TintHeight, double(bytes) / 1048576.0);
@@ -634,7 +644,8 @@ struct NativeFg::Impl {
     }
 
     /// A draw after the scene, for the layers.
-    void Lay(const Scene::Draw& draw, VideoCore::ImageId color, bool interface, LayerDraw kind) {
+    void Lay(const Scene::Draw& draw, VideoCore::ImageId color, bool interface, LayerDraw kind, bool swapped) {
+        if (kind == LayerDraw::Nothing) return;
         if (draw.color_format != u32(vk::Format::eR16G16B16A16Sfloat) || draw.width != GameWidth ||
             draw.height != GameHeight) {
             return;
@@ -646,7 +657,7 @@ struct NativeFg::Impl {
         Slot& s = Now();
         if (lay.begun != frame) {
             if (!interface || s.scene_of != frame || !over.view) return;
-            Begin(color);
+            Begin(color, swapped);
             if (lay.begun != frame) return;
         }
         if (color != picture) kind = LayerDraw::Other;
@@ -664,21 +675,21 @@ struct NativeFg::Impl {
     }
 
     /// Before the first draw over the finished scene.
-    void Begin(VideoCore::ImageId color) {
+    void Begin(VideoCore::ImageId color, bool swapped) {
         scheduler.EndRendering();
         OpenTimes();
         const Source from = ReadPicture(color);
         if (from.width != GameWidth || from.height != GameHeight) return;
-        lay = {.begun = frame};
+        lay = {.begun = frame, .swapped = swapped};
         picture = color;
         picture_uid = texture_cache.GetImage(color).image_uid;
         Slot& s = Now();
         s.bare_of = frame;
         Marked({8, 9});
-        scheduler.Record([this, view = from.view, to = *s.bare.view, slice = time_slice](vk::CommandBuffer cmd) {
+        scheduler.Record([this, view = from.view, to = *s.bare.view, slice = time_slice, swapped](vk::CommandBuffer cmd) {
             Barrier(cmd);
             Mark(cmd, slice, 8);
-            const BarePush push{s32(GameWidth), s32(GameHeight)};
+            const BarePush push{s32(GameWidth), s32(GameHeight), swapped ? 1u : 0u};
             Dispatch(cmd, bare, {{Kind::Sampled, view}, {Kind::Storage, to}}, &push, sizeof(push),
                      (GameWidth + 15) / 16, (GameHeight + 15) / 16);
             const vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
@@ -731,27 +742,32 @@ struct NativeFg::Impl {
         const u32 step = whole ? 16 : 128;
         const vk::ImageView with = ReadPicture(picture).view;
         Marked({12, 13});
-        scheduler.Record([this, real, with, under = *s.bare.view, push, mark = time_slice, x = (out_width + step - 1) / step,
+        scheduler.Record([this, real, with, under = *s.bare.view, push, mark = time_slice, swapped = lay.swapped, x = (out_width + step - 1) / step,
                           y = (out_height + step - 1) / step](vk::CommandBuffer cmd) {
             Barrier(cmd);
             Mark(cmd, mark, 12);
-            DispatchCheck(cmd, real, with, under, push, x, y);
+            DispatchCheck(cmd, real, with, under, push, swapped, x, y);
             Barrier(cmd);
             ToHost(cmd, vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite);
             Mark(cmd, mark, 13);
         });
     }
+    /// To read them with red and blue in their places: 0 the layer, 1 the tint over black, 2 over white.
+    [[nodiscard]] vk::ImageView LayerView(bool swapped, u32 which) const {
+        return swapped ? *swapped_views[which] : which == 0 ? *over.view : *tint[which - 1].view;
+    }
     void DispatchCheck(vk::CommandBuffer cmd, vk::ImageView real, vk::ImageView with, vk::ImageView under,
-                       const LayersPush& push, u32 x, u32 y) const {
+                       const LayersPush& push, bool swapped, u32 x, u32 y) const {
         Dispatch(cmd, check,
-                 {{Kind::Sampled, real}, {Kind::Sampled, with}, {Kind::Sampled, under}, {Kind::Sampled, *over.view},
-                  {Kind::Linear, *tint[0].view}, {Kind::Linear, *tint[1].view}, {Kind::Storage, *gen.view},
+                 {{Kind::Sampled, real}, {Kind::Sampled, with}, {Kind::Sampled, under},
+                  {Kind::Sampled, LayerView(swapped, 0)}, {Kind::Linear, LayerView(swapped, 1)},
+                  {Kind::Linear, LayerView(swapped, 2)}, {Kind::Storage, *gen.view},
                   {Kind::Buffer, {}, vk::Buffer{stats.buffer}}},
                  &push, sizeof(push), x, y);
     }
 
     void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,
-                const BbUi2D::Box& box, LayerDraw kind) {
+                const BbUi2D::Box& box, LayerDraw kind, bool swapped) {
         if (!after_scene || !color) return;
         if (finished) {
             // Something is drawn into the picture after the brightness pass read it: not this frame's any more.
@@ -764,7 +780,7 @@ struct NativeFg::Impl {
             return;
         }
         if (building) {
-            Lay(draw, color, interface, kind);
+            Lay(draw, color, interface, kind, swapped);
             if (UsesLayers()) return;
         } else if (kind == LayerDraw::Other && frame < rest_until && color == picture) {
             rest_until = frame + LayerRest;
@@ -955,7 +971,7 @@ struct NativeFg::Impl {
         const u32 parts = Parts();
         Marked({6, 7});
         if (layers) Marked({5});
-        scheduler.Record([this, now, rules, view, real, real_view, with, look, layers, parts, shape = curve, to,
+        scheduler.Record([this, now, rules, view, real, real_view, with, look, layers, parts, swapped = lay.swapped, shape = curve, to,
                           mark = time_slice](vk::CommandBuffer cmd) {
             const Slot &a = slots[now ^ 1], &c = slots[now];
             const vk::ImageView before = layers ? *a.bare.view : *a.pre.view, after = layers ? *c.bare.view : *c.pre.view;
@@ -1016,9 +1032,9 @@ struct NativeFg::Impl {
                 Dispatch(cmd, resolve_layers,
                          {{Kind::Linear, before}, {Kind::Linear, after}, {Kind::Storage, *pick.view},
                           {Kind::Storage, *a.z.view}, {Kind::Storage, *c.z.view}, {Kind::Linear, *a.e.view},
-                          {Kind::Linear, *c.e.view}, {Kind::Sampled, *over.view}, {Kind::Storage, *gen.view},
-                          {Kind::Buffer, {}, words}, {Kind::Linear, *sw.view}, {Kind::Linear, *tint[0].view},
-                          {Kind::Buffer, {}, words}, {Kind::Linear, *tint[1].view}, {Kind::Storage, *a.dz.view},
+                          {Kind::Linear, *c.e.view}, {Kind::Sampled, LayerView(swapped, 0)}, {Kind::Storage, *gen.view},
+                          {Kind::Buffer, {}, words}, {Kind::Linear, *sw.view}, {Kind::Linear, LayerView(swapped, 1)},
+                          {Kind::Buffer, {}, words}, {Kind::Linear, LayerView(swapped, 2)}, {Kind::Storage, *a.dz.view},
                           {Kind::Storage, *c.dz.view}},
                          &push, sizeof(push), u32(W + 15) / 16, u32(H + 15) / 16);
             } else {
@@ -1034,7 +1050,7 @@ struct NativeFg::Impl {
             Barrier(cmd);
             if (look) {
                 const LayersPush push{W, H, 1, shape, parts, 0, u32(view)};
-                DispatchCheck(cmd, real_view, with, *c.bare.view, push, u32(W + 15) / 16, u32(H + 15) / 16);
+                DispatchCheck(cmd, real_view, with, *c.bare.view, push, swapped, u32(W + 15) / 16, u32(H + 15) / 16);
                 Barrier(cmd);
             }
             Mark(cmd, mark, 6);
@@ -1209,8 +1225,8 @@ bool NativeFg::WantsBox() const noexcept {
 }
 
 void NativeFg::OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,
-                      const BbUi2D::Box& box, LayerDraw layer) {
-    if (Wanted() && feeding.load(std::memory_order_relaxed)) impl->OnDraw(draw, color, after_scene, interface, box, layer);
+                      const BbUi2D::Box& box, LayerDraw layer, bool swapped) {
+    if (Wanted() && feeding.load(std::memory_order_relaxed)) impl->OnDraw(draw, color, after_scene, interface, box, layer, swapped);
 }
 
 bool NativeFg::LayersLive() noexcept {
