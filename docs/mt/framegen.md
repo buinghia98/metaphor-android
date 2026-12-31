@@ -79,7 +79,8 @@ At a start with it `run-metaphor.sh` also sets, unless something else says so:
 | `BB_CACHE_TAG` | -nfg2 | shaders and pipelines apart from the cache used without it |
 
 Another value: a line `BB_NATIVE_FG_WORLD=1` in `Metaphor/native-fg.txt` of shared storage (first line a comment; these names, also
-`BB_NATIVE_FG`, `_RULES`, `_UI`, `_FRAMES`, `_WORLD_MOVE` and `BB_ARENA_READ`; numbers only), read at each start with Native FG chosen; or an `export` in
+`BB_NATIVE_FG`, `_RULES`, `_UI`, `_FRAMES`, `_WORLD_MOVE`, `_DRAIN` and `BB_ARENA_READ`; numbers only), read at each start with Native FG chosen
+(`BB_INPUT_TIMING`, "Low latency" below: at every start); or an `export` in
 `bionic-local.sh`, which wins. The log says each value taken ("Native FG: NAME=value"). Live, by hand: `native_fg_layer`,
 `native_fg_world` in `graphics.state`: they stay while Native FG is on; `native_fg_world` and `object_motion` go when it is turned off in
 the app. **A new switch of the engine:** one more `NAME:value` in the script's list, its line here and in
@@ -107,6 +108,9 @@ chip, for the frame limit and before the screen. Three changes, the pictures' ow
   refresh longer for good; one generated picture is left out then. When that does not help the tries become rare.
 - **The app's lead** (tools/android/present/bb_pace.h `bb_pace_done`, needs the APK): pictures that last two refreshes or longer and
   are finished when they come (menus, Native FG off) are shown one refresh sooner.
+
+No setting in the app. Off: a line `BB_INPUT_TIMING=0` in `Metaphor/native-fg.txt` (above), with or without Native FG, or live by hand
+`input_timing=0` in `graphics.state`. The app's lead has no switch.
 
 The price: a late frame of the game itself, hidden by the line before, is seen as one late picture. Measured numbers and how:
 the frame-by-frame log BB_LAT_LOG=<file> (with BB_LSFG_LATENCY=1), `order_test=16` for the pictures. Tests:

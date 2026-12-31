@@ -418,22 +418,25 @@ fi
 export TU_DEBUG="${TU_DEBUG-sysmem}"
 # PORT-PAD3 What Native FG needs at the start (docs/mt/framegen.md). For tests each value can be another one: a line NAME=number in
 # Metaphor/native-fg.txt of shared storage (only the names below, only numbers: every app can write there), or an export in
-# bionic-local.sh, which is read after this and wins.
+# bionic-local.sh, which is read after this and wins. Low latency (BB_INPUT_TIMING) is there without Native FG too.
+native_file=${BB_NATIVE_FG_FILE:-/storage/emulated/0/Metaphor/native-fg.txt}
+native_text=
+[ -r "$native_file" ] && native_text=$(tr -d '\r' < "$native_file" 2>/dev/null || true)
+# name:value; without a value the library's own default stays. (One more switch: one more NAME:value.)
+native_list=BB_INPUT_TIMING:
 if [ "$native_fg" = 1 ]; then
-    native_file=${BB_NATIVE_FG_FILE:-/storage/emulated/0/Metaphor/native-fg.txt}
-    native_text=
-    [ -r "$native_file" ] && native_text=$(tr -d '\r' < "$native_file" 2>/dev/null || true)
-    # name:value; without a value the library's own default stays.
-    for native_pair in BB_NATIVE_FG:1 BB_NATIVE_FG_LAYER:1 BB_NATIVE_FG_WORLD:2 BB_NATIVE_FG_WORDS:1 BB_NATIVE_FG_FIGURE:1 \
-        BB_SCENE_OBJECT_MOTION:1 BB_OBJECT_MOTION_MATCH:3 BB_NATIVE_FG_LOG:1 \
-        BB_NATIVE_FG_RULES: BB_NATIVE_FG_UI: BB_NATIVE_FG_FRAMES: BB_ARENA_READ: BB_NATIVE_FG_WORLD_MOVE: \
-        ; do # (one more switch: one more NAME:value above)
-        native_name=${native_pair%%:*}
-        eval "native_value=\${$native_name:-}"
-        [ -n "$native_value" ] || native_value=$(printf '%s\n' "$native_text" | sed -n "s/^ *$native_name *= *\([0-9][0-9]*\) *$/\1/p" | tail -n 1)
-        [ -n "$native_value" ] || native_value=${native_pair#*:}
-        [ -z "$native_value" ] || { export "$native_name=$native_value"; echo "Native FG: $native_name=$native_value"; }
-    done
+    native_list="$native_list BB_NATIVE_FG:1 BB_NATIVE_FG_LAYER:1 BB_NATIVE_FG_WORLD:2 BB_NATIVE_FG_WORDS:1 BB_NATIVE_FG_FIGURE:1
+        BB_SCENE_OBJECT_MOTION:1 BB_OBJECT_MOTION_MATCH:3 BB_NATIVE_FG_LOG:1
+        BB_NATIVE_FG_RULES: BB_NATIVE_FG_UI: BB_NATIVE_FG_FRAMES: BB_ARENA_READ: BB_NATIVE_FG_WORLD_MOVE: BB_NATIVE_FG_DRAIN:"
+fi
+for native_pair in $native_list; do
+    native_name=${native_pair%%:*}
+    eval "native_value=\${$native_name:-}"
+    [ -n "$native_value" ] || native_value=$(printf '%s\n' "$native_text" | sed -n "s/^ *$native_name *= *\([0-9][0-9]*\) *$/\1/p" | tail -n 1)
+    [ -n "$native_value" ] || native_value=${native_pair#*:}
+    [ -z "$native_value" ] || { export "$native_name=$native_value"; echo "Native FG: $native_name=$native_value"; }
+done
+if [ "$native_fg" = 1 ]; then
     # Its pipelines are not for the cache used without it. Raise the number when their kinds or keys change.
     export BB_CACHE_TAG=${BB_CACHE_TAG:--nfg2}
 fi

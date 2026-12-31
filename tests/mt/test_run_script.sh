@@ -104,6 +104,13 @@ out=$(play BB_NATIVE_FG_WORLD=0); grep -qx BB_NATIVE_FG_WORLD=0 <<<"$out" || { e
 echo 'export BB_NATIVE_FG_WORLD=0 BB_NATIVE_FG_LAYER=0' > "$base/bionic-local.sh"
 out=$(play); for v in BB_NATIVE_FG_WORLD=0 BB_NATIVE_FG_LAYER=0; do grep -qx "$v" <<<"$out" || { echo "FAIL: bionic-local.sh wins"; exit 1; }; done
 rm "$base/bionic-local.sh"
+# low latency: nothing said as shipped; the text file's line counts with Native FG and without it
+out=$(play); hasnt '^BB_(INPUT_TIMING|NATIVE_FG_DRAIN)='
+printf 'BB_INPUT_TIMING=0\nBB_NATIVE_FG_DRAIN=0\n' > "$work/native-fg.txt"
+out=$(play); for v in BB_INPUT_TIMING=0 BB_NATIVE_FG_DRAIN=0; do grep -qx "$v" <<<"$out" || { echo "FAIL: low latency off: no $v"; exit 1; }; done
+cp tools/mt/app/metaphor.ini "$base/metaphor.ini"
+out=$(play); grep -qx BB_INPUT_TIMING=0 <<<"$out" || { echo "FAIL: low latency off without Native FG"; exit 1; }
+hasnt '^BB_NATIVE_FG_(DRAIN|LAYER)='; rm "$work/native-fg.txt"
 # what the script starts the game with is what the app writes for the same settings, line by line (else a first change would apply more)
 if [ -n "${MT_STATES:-}" ]; then for m in shipped native; do
     cp tools/mt/app/metaphor.ini "$base/metaphor.ini"

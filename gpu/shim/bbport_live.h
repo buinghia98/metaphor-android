@@ -113,9 +113,9 @@ inline std::atomic<int> native_fg_world{-1};
 /// That layer in the generated frame: 1 drawn once more where it stands half-way (upscale/world_between.h), also after an
 /// upscaler with a history; 0 as in the real frame; 2 as 1, places in the log. -1: BB_NATIVE_FG_WORLD_MOVE (1).
 inline std::atomic<int> native_fg_world_move{-1};
-/// Diagnosis of the shown pictures' order, bits (bb_order_probe.h). -1: BB_ORDER_TEST.
 /// PORT-PAD3: pictures a second told to the app instead of the real rate; 0: none, -1: the real one.
 inline std::atomic<int> pace_test{-1};
+/// Diagnosis of the shown pictures' order, bits (bb_order_probe.h). -1: BB_ORDER_TEST.
 inline std::atomic<int> order_test{-1};
 /// PORT-PAD3: the pad is read just in time (bb_input_live.h). -1: BB_INPUT_TIMING. 0 off, 1 on, 2-99 its reserve, 100+n: n ms after the slot.
 inline std::atomic<int> input_timing{-1};

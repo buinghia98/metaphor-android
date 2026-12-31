@@ -118,13 +118,13 @@ public:
     Frame* PrepareLastFrame();
     /// bbport: the frame generated for the frame PrepareFrame just returned (FSR 3.1 frame
     /// generation), to be presented half a frame before it; null when there is none.
-    /// PORT-PAD3: the chip is done with the frame.
-    bool Drawn(const Frame* frame) const;
     Frame* TakeGeneratedFrame() {
         Frame* frame = generated_frame;
         generated_frame = nullptr;
         return frame;
     }
+    /// PORT-PAD3: the chip is done with the frame.
+    bool Drawn(const Frame* frame) const;
 
 private:
     /// What a presentation submission blits into the swapchain image: a game frame (`frame`: waits
