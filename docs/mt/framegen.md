@@ -83,7 +83,11 @@ Another value: a line `BB_NATIVE_FG_WORLD=1` in `Metaphor/native-fg.txt` of shar
 the app. **A new switch of the engine:** one more `NAME:value` in the script's list, its line here and in
 `tests/mt/test_run_script.sh`.
 
-What does not apply with other settings is said on the page (`GraphicsRule.nativeLimits`): without an upscaler (or TAA) nothing is
-generated; the layer for bubbles and words needs GSR 1 below the native preset at 16:9 and 1080p or more; the interface's layer
-1080p or more. When Native FG is turned off in a running game, `graphics.state` also turns off the words' layer and the figures' motion;
+**Without an upscaler** (and without TAA) the frame is watched (`BbOutput::Plan::watch`): the scene's end is found, its depth and the
+motion are taken after the game's SMAA, and nothing of the picture is changed. The words' layer then has the size the frame is drawn at.
+At the 1080p output and above; below it not yet (`BbOutput::WatchBelow1080`). Not tried on a device yet. The log says once "Scene: no
+upscaler, depth and motion for Native FG at 1920x1080, taken after SMAA"; every 5 s "Native FG: ... generated" and "World layer".
+
+What does not apply with other settings is said on the page (`GraphicsRule.nativeLimits`): the layer for bubbles and words needs no
+upscaler, or GSR 1 below the native preset, at 16:9 and 1080p or more; the interface's layer 1080p or more. When Native FG is turned off in a running game, `graphics.state` also turns off the words' layer and the figures' motion;
 their work at the game's start stays until the next one.

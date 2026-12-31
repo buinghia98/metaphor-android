@@ -46,7 +46,10 @@ public final class GraphicsRuleTest {
         // the texts
         check(GraphicsRule.nativeLimits(on).isEmpty(),"GSR 1 at 1080p: all of it");
         check(GraphicsRule.nativeLimits(ini("output_res=2560x1440","upscaler=sgsr1","preset=2")).isEmpty(),"and above");
-        check(GraphicsRule.nativeLimits(ini("upscaler=off")).contains("generates nothing") && GraphicsRule.nativeLimits(new LinkedHashMap<>()).contains("generates nothing"),"no upscaler");
+        for (String size:new String[]{"output_res=1600x900","output_res=1280x720","output_res=native"})
+            check(GraphicsRule.nativeLimits(ini("upscaler=off",size)).contains("generates nothing"),"no upscaler, "+size);
+        for (Map<String,String> full:java.util.Arrays.asList(ini("upscaler=off"),new LinkedHashMap<String,String>(),ini("upscaler=off","output_res=2560x1440"),ini("output_res=native","screen_shape=0")))
+            check(GraphicsRule.nativeLimits(full).contains("not been tried"),"no upscaler at 1080p and above");
         for (String[] some:new String[][]{{"upscaler=gsr2"},{"upscaler=fsr3"},{"upscaler=off","aa=taa"},{"upscaler=sgsr1","preset=0"},{"upscaler=sgsr1","output_res=1280x720"},
                 {"upscaler=sgsr1","output_res=native"}})
             check(GraphicsRule.nativeLimits(ini(some)).contains("may tear"),"said: "+some[0]);

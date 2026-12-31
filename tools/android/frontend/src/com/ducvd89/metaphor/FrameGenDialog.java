@@ -78,7 +78,7 @@ final class FrameGenDialog {
     static String summary(String frameGeneration,String upscaler,String lsfg,String model,boolean ready) {
         if (fsrOn(frameGeneration,upscaler,lsfg)) return "FSR 3.1 (Graphics settings)";
         if (lsfg==null || !lsfg.matches("[234]")) return "Frame generation off";
-        if (GraphicsRule.NATIVE.equals(model(model))) return "Native FG 2×"+("off".equals(upscaler) ? " (needs an upscaler)" : "");
+        if (GraphicsRule.NATIVE.equals(model(model))) return "Native FG 2×"+("off".equals(upscaler) ? " (without an upscaler: untested)" : "");
         boolean mako="mako".equals(model(model));
         if (!ready) return mako ? "MAKO-FG: download the model" : "Frame generation: needs Lossless.dll";
         return (mako ? "MAKO-FG " : "lsfg4".equals(model(model)) ? "LSFG 4.0 " : "Lossless Scaling ")+lsfg+"×";
