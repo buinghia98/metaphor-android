@@ -67,6 +67,30 @@ void WritePromptVertices(const PromptMesh& mesh, const PromptKind& kind, const u
 /// Where `rgb` is the game's sign colour, as stored or to the power 2.2: the same of `to`.
 bool ChangePromptColour(const std::array<float, 3>& to, float* rgb);
 
+/// What became of the draws of the button since the last report, for each part: a part left as the
+/// game's shows its triangle, and with the other part replaced both signs at once.
+struct PromptTally {
+    enum What : uint32_t {
+        Replaced,
+        Beside,  ///< of these: the GPU wrote on one of the mesh's 4 KiB pages, not into the mesh
+        Unread,  ///< left: the memory is not mapped, or the GPU wrote into the mesh's bytes
+        Other,   ///< left: other corners than the file's (or no stream with them)
+        Colour,  ///< replaced, its colour not found
+        Count
+    };
+    std::array<std::array<uint32_t, Count>, 2> parts{};
+    void Note(int part, What what) {
+        ++parts[part][what];
+    }
+    /// The part of a draw whose indices could not be read: by its count alone.
+    static constexpr int PartOf(uint32_t indices) {
+        return indices == PromptKinds[0].indices ? 0 : 1;
+    }
+    bool Left() const {
+        return parts[0][Unread] || parts[0][Other] || parts[1][Unread] || parts[1][Other];
+    }
+};
+
 /// The meshes behind the sheet in bb-guide's file: "BBPRM1\0\0", then for sign and disk u32
 /// corners, u32 indices, 3 floats of colour, the corners (3 floats each), the indices (u16).
 /// False: not that, or it does not fit.

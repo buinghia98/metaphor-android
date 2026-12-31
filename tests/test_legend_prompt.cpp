@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include <unistd.h>
+
 #include "video_core/texture_cache/bb_button_legend.h"
 
 using namespace BbLegend;
@@ -173,10 +175,35 @@ static void Drawing() {
     CHECK(MaybePrompt(1050) && MaybePrompt(2103) && !MaybePrompt(1053) && !MaybePrompt(0));
 }
 
+// What is counted for the log, and the reading of the state file's second line.
+static void Counting() {
+    PromptTally tally;
+    CHECK(!tally.Left());
+    tally.Note(0, PromptTally::Replaced), tally.Note(0, PromptTally::Beside), tally.Note(0, PromptTally::Colour);
+    CHECK(!tally.Left());
+    tally.Note(PromptTally::PartOf(2103), PromptTally::Unread);
+    CHECK(tally.Left() && tally.parts[1][PromptTally::Unread] == 1 && PromptTally::PartOf(1050) == 0);
+
+    const char* path = std::getenv("BB_BUTTON_LEGEND_STATE_FILE");
+    const auto write = [&](const char* text) { std::ofstream(path) << text; };
+    CHECK(Current() == Style::Xbox && !PromptByPages()); // as main wrote it
+    write("xbox\npages\n");
+    CHECK(!Refresh() && PromptByPages() && Current() == Style::Xbox);
+    write("xbox\n");
+    CHECK(!Refresh() && !PromptByPages());
+    write("playstation\n");
+    CHECK(Refresh() && Current() == Style::PlayStation && !CurrentPrompt(Current()));
+    std::remove(path);
+}
+
 int main(int argc, char** argv) {
     Drawings();
     Reading();
     Drawing();
+    const std::string state = "/tmp/legend-prompt-state." + std::to_string(getpid());
+    setenv("BB_BUTTON_LEGEND_STATE_FILE", state.c_str(), 1);
+    std::ofstream(state) << "xbox\n";
+    Counting();
     GameSet game;
     if (argc > 1) {
         CHECK(LoadGameSet(argv[1], game));

@@ -92,8 +92,12 @@ Cost: for every other draw one or two comparisons of its index count; for the tw
 and copies of 2 to 12 KB in all. The log says once for each part "Button legend: prompt part 0|1: drawn as the chosen pad's",
 or why not (then the game's own stays).
 
-**Not seen on a device yet**: the draw itself. That the chip gets the corners and indices as they are in the file is
-assumed from the format (nothing in them to convert); if not, the log says so and the PlayStation button stays.
+Seen on a device (OnePlus Pad 3): the chip gets the corners and indices as they are in the file. Whether the mesh may be
+read is asked by its own bytes (`BufferCache::GpuWroteBytes`), not by the 4 KiB pages they lie on: the game keeps these
+small meshes in memory the GPU may write beside, and a page marked by a neighbour would leave that part the game's: the
+triangle, or, with only one of the two parts replaced, triangle and Y in one another (seen; this cause is to be confirmed). `BB_BUTTON_LEGEND_LOG=1` counts both parts every
+5 s ("beside what the GPU wrote": draws the page rule would have left); without it the counts are printed only when a part
+was left. A second line `pages` in `legend.state`, or `BB_LEGEND_PAGES=1`, brings the page rule back to compare.
 
 **Not known** (needs the device): whether the game composes legends into pictures of its own (cached text or targets).
 Such a picture would keep the old buttons until the game composes it again (closing and opening that screen); none has

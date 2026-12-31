@@ -32,6 +32,11 @@ Style Current();
 /// Reads the state file again (a missing or unfinished one changes nothing). True: Current changed.
 bool Refresh();
 
+/// Diagnostics: a second line "pages" in the state file (the app writes one line), or
+/// BB_LEGEND_PAGES=1 without that file's: the button at the speech bubble is read as before, not at all when the
+/// GPU wrote anywhere on its memory pages (docs/mt/legend.md).
+bool PromptByPages();
+
 /// Sum of a hash of every 16-byte block that is not all zeros (padding): the same for the same
 /// blocks in any order.
 uint64_t Fingerprint(const uint8_t* blocks, size_t bytes);

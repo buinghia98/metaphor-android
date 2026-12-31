@@ -2,10 +2,14 @@
 // bbport BB_BUTTON_LEGEND: the button at the speech bubble, drawn as the chosen pad's
 // (bb_legend_prompt.h, docs/mt/legend.md).
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
+#include "core/memory.h"
+#include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_constant_ring.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -13,6 +17,58 @@
 #include "video_core/texture_cache/bb_button_legend.h"
 
 namespace Vulkan {
+
+using BbLegend::PromptTally;
+
+namespace {
+PromptTally tally; // (the recording thread's)
+
+/// Rasterizer::ReadGuestWords refuses a whole 4 KiB page when the GPU wrote anywhere on it, so a small
+/// mesh beside a buffer the GPU writes is refused, and that part alone stays the game's for as long as its page is
+/// marked. What counts is whether these very bytes were written (`beside`: another place on their pages was).
+bool ReadPromptWords(Core::MemoryManager& memory, VideoCore::BufferCache& buffer_cache, VAddr address, u32* out,
+                     u32 number, bool* beside = nullptr) {
+    const u64 size = u64(number) * 4;
+    if (!address || !memory.IsValidGpuMapping(address, 0) || memory.ClampRangeSize(address, size) != size) {
+        return false;
+    }
+    if (buffer_cache.IsRegionGpuModified(address, size)) {
+        if (BbLegend::PromptByPages() || buffer_cache.GpuWroteBytes(address, size)) {
+            return false;
+        }
+        if (beside) {
+            *beside = true;
+        }
+    }
+    std::memcpy(out, reinterpret_cast<const void*>(address), size);
+    return true;
+}
+
+/// Every 5 s with draws of the button: with BB_BUTTON_LEGEND_LOG=1 always, else only when a part was left as the
+/// game's, at most 20 lines.
+void Report() {
+    static const bool log = std::getenv("BB_BUTTON_LEGEND_LOG") != nullptr;
+    static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    static int lines = 0;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next) {
+        return;
+    }
+    next = now + std::chrono::seconds(5);
+    if (log || (tally.Left() && lines < 20)) {
+        ++lines;
+        for (int part = 0; part < 2; ++part) {
+            const auto& n = tally.parts[part];
+            std::printf("Button legend: prompt %s: %u replaced (%u beside what the GPU wrote), left: %u "
+                        "not readable, %u other corners; %u without its colour%s\n",
+                        part ? "disk" : "sign", n[PromptTally::Replaced], n[PromptTally::Beside],
+                        n[PromptTally::Unread], n[PromptTally::Other], n[PromptTally::Colour],
+                        BbLegend::PromptByPages() ? " (read by pages)" : "");
+        }
+    }
+    tally = {};
+}
+} // namespace
 
 // The draw's vertex and index binds and the constants its pixel shader reads are pointed at copies
 // in the stream buffer; the game's memory stays as it is, so PlayStation shows the game's own mesh
@@ -23,12 +79,17 @@ bool Rasterizer::LegendPrompt(const GraphicsPipeline* pipeline, u32 index_offset
     if (!set || regs.primitive_type != AmdGpu::PrimitiveType::TriangleList) {
         return false;
     }
+    bool beside = false;
+    const auto read = [&](VAddr address, u32* out, u32 number) {
+        return ReadPromptWords(*memory, buffer_cache, address, out, number, &beside);
+    };
+    Report();
     const bool wide = regs.index_buffer_type.index_type != AmdGpu::IndexType::Index16;
     const u32 count = regs.num_indices, words = wide ? count : count / 2;
     std::vector<u32> indices(words);
-    if (!ReadGuestWords(this,
-                        regs.index_base_address.Address<VAddr>() + u64(index_offset) * (wide ? 4 : 2),
-                        indices.data(), words)) {
+    if (!read(regs.index_base_address.Address<VAddr>() + u64(index_offset) * (wide ? 4 : 2),
+              indices.data(), words)) {
+        tally.Note(PromptTally::PartOf(count), PromptTally::Unread); // (perhaps another mesh)
         return false;
     }
     const int part = BbLegend::FindPrompt(indices.data(), count, wide);
@@ -51,6 +112,7 @@ bool Rasterizer::LegendPrompt(const GraphicsPipeline* pipeline, u32 index_offset
     auto& binds = vertex_binds;
     if (!fetch || fetch->attributes.size() != binds.num_buffers) {
         tell(1, "no vertex streams known, left as it is", binds.num_buffers);
+        tally.Note(part, PromptTally::Other);
         return false;
     }
     // (V#s as GraphicsPipeline::GetVertexInputs takes them.)
@@ -61,6 +123,7 @@ bool Rasterizer::LegendPrompt(const GraphicsPipeline* pipeline, u32 index_offset
     std::vector<u32> vertices;
     AmdGpu::Buffer position{};
     u32 stride = 0;
+    bool unread = false;
     for (u32 i = 0; i < binds.num_buffers && !stride; ++i) {
         const auto format = binds.attributes[i].format;
         position = stream(i);
@@ -70,15 +133,22 @@ bool Rasterizer::LegendPrompt(const GraphicsPipeline* pipeline, u32 index_offset
             continue;
         }
         vertices.resize(kind.vertices * step / 4);
-        if (ReadGuestWords(this, position.base_address + u64(base_vertex) * step, vertices.data(),
-                           u32(vertices.size())) &&
-            BbLegend::PromptPointPrint(reinterpret_cast<const u8*>(vertices.data()), kind.vertices,
+        if (!read(position.base_address + u64(base_vertex) * step, vertices.data(),
+                  u32(vertices.size()))) {
+            unread = true;
+            continue;
+        }
+        if (BbLegend::PromptPointPrint(reinterpret_cast<const u8*>(vertices.data()), kind.vertices,
                                        step) == kind.point_print) {
             stride = step;
         }
     }
     if (!stride || base_vertex > 0xFFFF) {
-        tell(1, "its corners are not as in the file, left as it is; stride", position.GetStride());
+        tell(unread ? 8 : 1,
+             unread ? "its corners cannot be read, left as it is; stride"
+                    : "its corners are not as in the file, left as it is; stride",
+             position.GetStride());
+        tally.Note(part, unread ? PromptTally::Unread : PromptTally::Other);
         return false;
     }
     // What the shader adds to an index stays: the copy begins that many vertices later.
@@ -104,7 +174,12 @@ bool Rasterizer::LegendPrompt(const GraphicsPipeline* pipeline, u32 index_offset
     }
     index_bind = {memory_stream.Handle(), list_at, vk::IndexType::eUint16};
     tell(2, "drawn as the chosen pad's; stride", stride);
+    tally.Note(part, PromptTally::Replaced);
+    if (beside) {
+        tally.Note(part, PromptTally::Beside);
+    }
     if (part == 0 && !LegendPromptColour(pipeline, mesh.colour)) {
+        tally.Note(part, PromptTally::Colour);
         tell(4, "its colour was not found in the constants, left as it is; shader buffers",
              u32(buffer_infos.size()));
     }
@@ -139,7 +214,7 @@ bool Rasterizer::LegendPromptColour(const GraphicsPipeline* pipeline,
                 const auto sharp = desc.GetSharp(*stage);
                 size = sharp.GetSize();
                 if (size >= 16 && size <= sizeof(words) && size % 4 == 0 &&
-                    !ReadGuestWords(this, sharp.base_address, words.data(), size / 4)) {
+                    !ReadPromptWords(*memory, buffer_cache, sharp.base_address, words.data(), size / 4)) {
                     continue;
                 }
             }

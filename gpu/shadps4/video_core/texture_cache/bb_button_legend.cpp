@@ -561,6 +561,14 @@ const char* StateFile() {
     return path && *path ? path : nullptr;
 }
 
+std::atomic<bool>& ByPages() {
+    static std::atomic<bool> pages = [] {
+        const char* env = std::getenv("BB_LEGEND_PAGES");
+        return env && env[0] == '1';
+    }();
+    return pages;
+}
+
 bool ReadState(Style& style) {
     std::FILE* f = StateFile() ? std::fopen(StateFile(), "rb") : nullptr;
     if (!f) return false;
@@ -572,6 +580,10 @@ bool ReadState(Style& style) {
         static constexpr std::string_view words[] = {"playstation", "xbox", "nintendo"};
         if (word == words[size_t(s)]) {
             style = s;
+            static const bool start = ByPages().load(std::memory_order_relaxed);
+            const size_t line = all.find('\n');
+            const bool pages = line != std::string_view::npos && all.substr(line + 1).starts_with("pages");
+            ByPages().store(start || pages, std::memory_order_relaxed);
             return true;
         }
     }
@@ -595,6 +607,10 @@ bool Live() {
 
 Style Current() {
     return Chosen().load(std::memory_order_relaxed);
+}
+
+bool PromptByPages() {
+    return ByPages().load(std::memory_order_relaxed);
 }
 
 bool Refresh() {
