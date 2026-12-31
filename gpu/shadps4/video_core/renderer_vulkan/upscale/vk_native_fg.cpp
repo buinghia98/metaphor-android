@@ -181,6 +181,7 @@ struct NativeFg::Impl {
         Picture pre;             ///< display size: the frame without interface
         Picture bare;            ///< 1920x1080, with layers: the picture before the tint, sRGB code, past 1 too
         u64 bare_of = 0;
+        bool words_apart = false; ///< and no word of the world in it
         u64 scene_of = 0, pre_of = 0, whole_of = 0, no_vectors_of = 0;
         float curve = 0.0f; ///< `pre` was made with it
         bool cut = true;
@@ -217,7 +218,9 @@ struct NativeFg::Impl {
         u64 begun = 0;            ///< the frame whose layer it is
         u32 fills = 0, tints = 0; ///< draws into the layer, tints under it
         bool swapped = false, unknown = false, late = false, tint_now = false, tell = false;
+        vk::ImageView world, world_swapped; ///< the world's words, over the picture before the tint; null: none
     } lay;
+    WorldLayer::ForGenerator world_now;
     bool refused = false;          ///< a 2D draw came over the scene and no layer was begun with it
     VideoCore::ImageId noted{};    ///< the last full-size half float picture drawn into
     bool noted_swapped = false;
@@ -287,7 +290,7 @@ struct NativeFg::Impl {
     template <class Code>
     Pass MakePass(const Code& code, std::initializer_list<Kind> kinds, u32 push_size) {
         Pass pass;
-        std::array<vk::DescriptorSetLayoutBinding, 16> bindings{};
+        std::array<vk::DescriptorSetLayoutBinding, 17> bindings{};
         u32 n = 0;
         for (const auto kind : kinds) {
             bindings[n] = {.binding = n,
@@ -382,8 +385,8 @@ struct NativeFg::Impl {
         compose = MakePass(NFG_COMPOSE_COMP, {D, D, I, I, B}, sizeof(ComposePush));
         atom = MakePass(NFG_ATOM_COMP, {I}, 0);
         bare = MakePass(NFG_BARE_COMP, {D, I}, sizeof(BarePush));
-        check = MakePass(NFG_LAYERS_COMP, {D, D, D, D, L, L, I, B}, sizeof(LayersPush));
-        resolve_layers = MakePass(NFG_RESOLVE_LAYERS_COMP, {L, L, I, I, I, L, L, D, I, B, L, L, B, L, I, I},
+        check = MakePass(NFG_LAYERS_COMP, {D, D, D, D, L, L, I, B, D}, sizeof(LayersPush));
+        resolve_layers = MakePass(NFG_RESOLVE_LAYERS_COMP, {L, L, I, I, I, L, L, D, I, B, L, L, B, L, I, I, D},
                                   sizeof(ResolveLayersPush));
         // The statistics, and at the end the atomics test's 64x64 words.
         const VkBufferCreateInfo info{
@@ -535,9 +538,9 @@ struct NativeFg::Impl {
 
     void Dispatch(vk::CommandBuffer cmd, const Pass& pass, std::initializer_list<Bind> binds, const void* push,
                   u32 push_size, u32 x, u32 y) const {
-        std::array<vk::DescriptorImageInfo, 16> images{};
-        std::array<vk::DescriptorBufferInfo, 16> buffers{};
-        std::array<vk::WriteDescriptorSet, 16> writes{};
+        std::array<vk::DescriptorImageInfo, 17> images{};
+        std::array<vk::DescriptorBufferInfo, 17> buffers{};
+        std::array<vk::WriteDescriptorSet, 17> writes{};
         u32 i = 0;
         for (const auto& bind : binds) {
             writes[i] = {.dstBinding = i, .descriptorCount = 1, .descriptorType = Type(bind.kind)};
@@ -706,11 +709,12 @@ struct NativeFg::Impl {
         OpenTimes();
         const Source from = ReadPicture(color);
         if (from.width != GameWidth || from.height != GameHeight) return;
-        lay = {.begun = frame, .swapped = swapped};
+        lay = {.begun = frame, .swapped = swapped, .world = world_now.layer, .world_swapped = world_now.swapped};
         picture = color;
         picture_uid = texture_cache.GetImage(color).image_uid;
         Slot& s = Now();
         s.bare_of = frame;
+        s.words_apart = world_now.apart;
         Marked({8, 9});
         scheduler.Record([this, view = from.view, to = *s.bare.view, slice = time_slice, swapped](vk::CommandBuffer cmd) {
             Barrier(cmd);
@@ -737,7 +741,7 @@ struct NativeFg::Impl {
     }
 
     [[nodiscard]] u32 Parts() const {
-        return (lay.tints ? 1u : 0u) | (lay.fills ? 2u : 0u);
+        return (lay.tints ? 1u : 0u) | (lay.fills ? 2u : 0u) | (lay.world ? 4u : 0u);
     }
 
     /// Between two frames: whether the next one's interface goes into the layer.
@@ -786,11 +790,11 @@ struct NativeFg::Impl {
         const u32 step = whole ? 16 : 128;
         const vk::ImageView with = ReadPicture(picture).view;
         Marked({12, 13});
-        scheduler.Record([this, real, with, under = *s.bare.view, push, mark = time_slice, swapped = lay.swapped, x = (out_width + step - 1) / step,
+        scheduler.Record([this, real, with, under = *s.bare.view, push, mark = time_slice, swapped = lay.swapped, world = WorldView(), x = (out_width + step - 1) / step,
                           y = (out_height + step - 1) / step](vk::CommandBuffer cmd) {
             Barrier(cmd);
             Mark(cmd, mark, 12);
-            DispatchCheck(cmd, real, with, under, push, swapped, x, y);
+            DispatchCheck(cmd, real, with, under, push, swapped, world, x, y);
             Barrier(cmd);
             ToHost(cmd, vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite);
             Mark(cmd, mark, 13);
@@ -800,13 +804,17 @@ struct NativeFg::Impl {
     [[nodiscard]] vk::ImageView LayerView(bool swapped, u32 which) const {
         return swapped ? *swapped_views[which] : which == 0 ? *over.view : *tint[which - 1].view;
     }
+    /// The world's words, or any picture in their place when there are none (`parts` says so).
+    [[nodiscard]] vk::ImageView WorldView() const {
+        return !lay.world ? *over.view : lay.swapped ? lay.world_swapped : lay.world;
+    }
     void DispatchCheck(vk::CommandBuffer cmd, vk::ImageView real, vk::ImageView with, vk::ImageView under,
-                       const LayersPush& push, bool swapped, u32 x, u32 y) const {
+                       const LayersPush& push, bool swapped, vk::ImageView world, u32 x, u32 y) const {
         Dispatch(cmd, check,
                  {{Kind::Sampled, real}, {Kind::Sampled, with}, {Kind::Sampled, under},
                   {Kind::Sampled, LayerView(swapped, 0)}, {Kind::Linear, LayerView(swapped, 1)},
                   {Kind::Linear, LayerView(swapped, 2)}, {Kind::Storage, *gen.view},
-                  {Kind::Buffer, {}, vk::Buffer{stats.buffer}}},
+                  {Kind::Buffer, {}, vk::Buffer{stats.buffer}}, {Kind::Sampled, world}},
                  &push, sizeof(push), x, y);
     }
 
@@ -948,7 +956,7 @@ struct NativeFg::Impl {
         }
         if (UsesLayers()) {
             if (held != Made) return held;
-            if (a.scene_of != frame - 1 || a.bare_of != frame - 1) return NoLast;
+            if (a.scene_of != frame - 1 || a.bare_of != frame - 1 || a.words_apart != c.words_apart) return NoLast;
             if (c.cut) return Cut;
             if (gap) return Gap;
             if (!generating.load(std::memory_order_relaxed)) return Paused;
@@ -1029,7 +1037,7 @@ struct NativeFg::Impl {
         const u32 parts = Parts();
         Marked({6, 7});
         if (layers) Marked({5});
-        scheduler.Record([this, now, rules, view, real, real_view, with, look, layers, parts, swapped = lay.swapped, shape = curve, to,
+        scheduler.Record([this, now, rules, view, real, real_view, with, look, layers, parts, swapped = lay.swapped, world = WorldView(), shape = curve, to,
                           mark = time_slice](vk::CommandBuffer cmd) {
             const Slot &a = slots[now ^ 1], &c = slots[now];
             const vk::ImageView before = layers ? *a.bare.view : *a.pre.view, after = layers ? *c.bare.view : *c.pre.view;
@@ -1093,7 +1101,7 @@ struct NativeFg::Impl {
                           {Kind::Linear, *c.e.view}, {Kind::Sampled, LayerView(swapped, 0)}, {Kind::Storage, *gen.view},
                           {Kind::Buffer, {}, words}, {Kind::Linear, *sw.view}, {Kind::Linear, LayerView(swapped, 1)},
                           {Kind::Buffer, {}, words}, {Kind::Linear, LayerView(swapped, 2)}, {Kind::Storage, *a.dz.view},
-                          {Kind::Storage, *c.dz.view}},
+                          {Kind::Storage, *c.dz.view}, {Kind::Sampled, world}},
                          &push, sizeof(push), u32(W + 15) / 16, u32(H + 15) / 16);
             } else {
             Dispatch(cmd, resolve,
@@ -1108,7 +1116,7 @@ struct NativeFg::Impl {
             Barrier(cmd);
             if (look) {
                 const LayersPush push{W, H, 1, shape, parts, 0, u32(view)};
-                DispatchCheck(cmd, real_view, with, *c.bare.view, push, swapped, u32(W + 15) / 16, u32(H + 15) / 16);
+                DispatchCheck(cmd, real_view, with, *c.bare.view, push, swapped, world, u32(W + 15) / 16, u32(H + 15) / 16);
                 Barrier(cmd);
             }
             Mark(cmd, mark, 6);
@@ -1292,6 +1300,14 @@ void NativeFg::OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool af
 void NativeFg::NotePicture(VideoCore::ImageId id, bool swapped) noexcept {
     impl->noted = id;
     impl->noted_swapped = swapped;
+}
+
+void NativeFg::SetWorld(const WorldLayer::ForGenerator& world) noexcept {
+    impl->world_now = world;
+}
+
+bool NativeFg::TakesLayers() noexcept {
+    return LayerLevel() != LayersOff;
 }
 
 void NativeFg::NoteWrite(u64 address) {

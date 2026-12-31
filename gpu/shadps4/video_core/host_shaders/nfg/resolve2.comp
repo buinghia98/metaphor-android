@@ -25,6 +25,7 @@ layout(set = 0, binding = 6) uniform sampler2D ec;                  // C's
 layout(set = 0, binding = 7) uniform sampler2D over;
 layout(set = 0, binding = 11) uniform sampler2D tint_black;
 layout(set = 0, binding = 13) uniform sampler2D tint_white;
+layout(set = 0, binding = 16) uniform sampler2D world; // the world's words
 #else
 layout(set = 0, binding = 7, rgba8) uniform readonly image2D layer; // C's UI layer
 #endif
@@ -207,7 +208,7 @@ void main() {
         vec3 b = textureLod(tint_black, uv, 0.0).rgb, w = textureLod(tint_white, uv, 0.0).rgb;
         vec4 l = (pc.parts & 2u) != 0u ? texelFetch(over, p, 0) : vec4(0.0, 0.0, 0.0, 1.0);
         if (dbg == 5u) { imageStore(gen, p, vec4(srgb_code(l.rgb), 1.0)); return; }
-        G = display_code(under_layers(srgb_linear(G), pc.parts, b, w, l), pc.curve);
+        G = display_code(under_layers(srgb_linear(G), pc.parts, b, w, l, texelFetch(world, p, 0)), pc.curve);
     }
 #else
     if ((pc.flags & 1u) != 0u && dbg != 4u) {

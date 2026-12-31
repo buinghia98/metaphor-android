@@ -9,6 +9,7 @@
 #include "bbport_title.h"
 #include "bbport_ui2d.h"
 #include "video_core/renderer_vulkan/upscale/vk_native_fg.h"
+#include "video_core/renderer_vulkan/upscale/vk_world_layer.h"
 #include "video_core/renderer_vulkan/vk_pipeline_select_memo.h"
 
 #include <algorithm>
@@ -299,12 +300,12 @@ bool PipelineCache::MotionPossible(const Regs& regs, u32 num_bound) {
 
 // PORT-PAD3. The picture the interface is drawn into is 1920x1080, half float. The layer holds colour C and transmittance
 // T: result = picture * T + C. A draw S * s + picture * d (d without the picture) makes them C * d + S * s and T * d.
-bool PipelineCache::LayerBlend(const Regs& regs, const Shader::Info* fs, AmdGpu::BlendControl* blend, u32* write_mask) {
+bool PipelineCache::LayerBlend(const Regs& regs, const Shader::Info* fs, AmdGpu::BlendControl* blend, u32* write_mask, bool world) {
     using Factor = AmdGpu::BlendControl::BlendFactor;
     const auto& target = regs.color_buffers[0];
     // (Metaphor's picture has red and blue changed over: the layer gets them so too.)
     const auto order = target.Swizzle();
-    if (!fs || fs->mrt_mask != 1 || !target || target.GetDataFmt() != AmdGpu::DataFormat::Format16_16_16_16 ||
+    if (!fs || (world ? !(fs->mrt_mask & 1) : fs->mrt_mask != 1) || !target || target.GetDataFmt() != AmdGpu::DataFormat::Format16_16_16_16 ||
         target.GetNumberFmt() != AmdGpu::NumberFormat::Float || target.Pitch() < 1920 || target.Pitch() > 2048 || target.Height() < 1080 ||
         target.Height() > 1152 || target.NumSamples() != 1 || order.g != AmdGpu::CompSwizzle::Green ||
         order.a != AmdGpu::CompSwizzle::Alpha || regs.color_control.rop3 != AmdGpu::ColorControl::LogicOp::Copy || regs.color_shader_mask.GetMask(0) != 0xf ||
@@ -340,6 +341,21 @@ bool PipelineCache::LayerBlend(const Regs& regs, const Shader::Info* fs, AmdGpu:
     }
     if (blend) *blend = own;
     if (write_mask) *write_mask = mask & 7 ? 0xf : 0;
+    return true;
+}
+
+bool PipelineCache::WorldDraw(const Regs& regs, u32 num_bound, const Shader::Info* fs) const {
+    if (!world_open || num_bound != 1 || !fs || regs.color_buffers[0].Address() != world_target ||
+        regs.color_target_mask.GetMask(0) != 0xf || !regs.depth_buffer.DepthValid() || !regs.depth_control.depth_enable ||
+        regs.depth_control.stencil_enable || regs.depth_render_control.depth_clear_enable ||
+        regs.depth_buffer.NumSamples() != 1 || !LayerBlend(regs, fs, nullptr, nullptr, true)) {
+        return false;
+    }
+    // (The programs write the mask picture too, which is not bound at that place of the frame.) A draw that takes a
+    // picture of the screen's size may want the words before it: not into the layer.
+    for (const auto& image : fs->images) {
+        if (image.is_written || u32(image.GetSharp(*fs).width) + 1 >= 960) return false;
+    }
     return true;
 }
 
@@ -460,6 +476,7 @@ const GraphicsPipeline* PipelineCache::TryRememberedSelection() {
     // fragment stage's runtime info) and the motion choice (the vertex stage's).
     sel.motion = r.motion;
     sel.layer = r.layer;
+    sel.world = 0;
     std::memset(&sel.graphics_key, 0, sizeof(GraphicsPipelineKey));
     const u32 num_bound = FillColorTargets(regs, sel.graphics_key);
     Shader::Backend::Bindings binding{};
@@ -497,13 +514,14 @@ const GraphicsPipeline* PipelineCache::TryRememberedSelection() {
     }
     const auto vs = std::ranges::find(r.stages, SwStage::Vertex, &RememberedSelection::Stage::sw);
     const auto fs = std::ranges::find(r.stages, SwStage::Fragment, &RememberedSelection::Stage::sw); // PORT-PAD3
+    const u32 world = WorldDraw(regs, num_bound, fs != r.stages.end() ? &fs->program->info : nullptr) ? world_open : 0;
     const bool motion = (MotionPossible(regs, num_bound) &&
                          MotionWanted(vs != r.stages.end() ? &vs->program->info : nullptr)) ||
-                        WordsMotion(regs, num_bound, vs != r.stages.end() ? &vs->program->info : nullptr,
+                        !world && WordsMotion(regs, num_bound, vs != r.stages.end() ? &vs->program->info : nullptr,
                                     fs != r.stages.end() ? &fs->program->info : nullptr);
     reason = 6;
-    if (motion != r.motion ||
-        r.layer != (!motion && FillsLayer(regs, num_bound, vs != r.stages.end() ? &vs->program->info : nullptr,
+    if (motion != r.motion || world != r.world ||
+        r.layer != (!motion && !world && FillsLayer(regs, num_bound, vs != r.stages.end() ? &vs->program->info : nullptr,
                                           fs != r.stages.end() ? &fs->program->info : nullptr))) { // PORT-PAD3
         return forget();
     }
@@ -532,7 +550,7 @@ void PipelineCache::RememberSelection(GraphicsPipeline* pipeline) {
         return;
     }
     RememberedSelection r{.key = select_key, .pipeline = pipeline, .epoch = pipelines_epoch,
-                          .motion = sel.motion, .layer = sel.layer};
+                          .motion = sel.motion, .layer = sel.layer, .world = sel.world};
     // In the full selection's order (the bindings run on from one stage to the next).
     for (const auto [hw, sw] : {std::pair{HwStage::Fragment, SwStage::Fragment},
                                 std::pair{HwStage::Vertex, SwStage::Vertex}}) {

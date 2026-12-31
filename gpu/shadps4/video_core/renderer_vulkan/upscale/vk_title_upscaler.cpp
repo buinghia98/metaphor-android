@@ -160,6 +160,16 @@ SceneResolution::Size TitleUpscaler::SmaaSize() const {
     return tone_output && RasterScaling() ? scene_targets.Size() : SceneResolution::Size{};
 }
 
+bool TitleUpscaler::SmaaFirst() const {
+    return active && !taa && mode == BbSettings::UpscalerSgsr1 && blend_known && !blend_unfit &&
+           SgsrSmaaPlace() == SmaaBefore && scene_targets.Reduced() && BbOutput::Shape() == 1.0f &&
+           BbOutput::Drawn() == SceneResolution::Size{};
+}
+
+vk::ImageView TitleUpscaler::StorageView(VideoCore::ImageId id) {
+    return View(id, texture_cache.GetImage(id).info.pixel_format, vk::ImageAspectFlagBits::eColor);
+}
+
 bool TitleUpscaler::SmaaReadsSmall() const {
     static const int started = [] {
         const char* env = std::getenv("BB_SMAA_SMALL");
@@ -717,7 +727,7 @@ void TitleUpscaler::Run(const Shader::Info* ps, VideoCore::ImageId tone) {
         bool valid = false;
         const vk::ImageView vectors = object_motion->PrepareRead(w, h, valid);
         if (valid) in.object_motion = vectors;
-        in.words = valid && ObjectMotion::WordsWanted() && in.mode == UpscaleCore::Mode::MotionOnly; // PORT-PAD3
+        in.words = valid && !words_apart && ObjectMotion::WordsWanted() && in.mode == UpscaleCore::Mode::MotionOnly; // PORT-PAD3
     }
     const bool sgsr = in.mode == UpscaleCore::Mode::MotionOnly; // PORT-PAD3
     const bool run_core = !sgsr || want_motion.load(std::memory_order_relaxed);

@@ -297,10 +297,10 @@ void SceneTargets::Copy(Entry& e, VideoCore::Image& original, bool to_native, co
     copying = false;
 }
 void SceneTargets::Resample(vk::Image src, vk::Image dst, const VideoCore::Image& original,
-                            vk::Extent2D dst_size) {
+                            vk::Extent2D dst_size, bool with_stencil, u32 samples) {
     const auto device = instance.GetDevice();
     const auto format = original.backing->image.image_ci.format;
-    const bool stencil = bool(original.aspect_mask & vk::ImageAspectFlagBits::eStencil);
+    const bool stencil = with_stencil && bool(original.aspect_mask & vk::ImageAspectFlagBits::eStencil);
     const bool stencil_bits = stencil && !depth_stencil_frag;
     const auto make_view = [&](vk::Image image, vk::ImageAspectFlags aspect,
                                vk::ImageUsageFlags usage) {
@@ -322,7 +322,7 @@ void SceneTargets::Resample(vk::Image src, vk::Image dst, const VideoCore::Image
         if (stencil_view) device.destroyImageView(stencil_view);
         device.destroyImageView(target_view);
     });
-    const auto pipeline = ResamplePipeline(format, stencil);
+    const auto pipeline = ResamplePipeline(format, stencil, samples);
     const auto layout = *resample_layout;
     scheduler.RecordCrumb({.name = "scene resample"}, [=](vk::CommandBuffer cmd) {
         const vk::RenderingAttachmentInfo attachment{
@@ -406,15 +406,35 @@ void SceneTargets::CreateResampleResources() {
         .pushConstantRangeCount = 1, .pPushConstantRanges = &push,
     }));
 }
-vk::Pipeline SceneTargets::ResamplePipeline(vk::Format format, bool stencil) {
+void SceneTargets::EnlargeDepth(VideoCore::ImageId id, vk::Image dst, vk::Extent2D dst_size, u32 samples) { // PORT-PAD3
+    auto& original = *lookup(id, 0);
+    constexpr auto layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+    constexpr auto stage = vk::PipelineStageFlagBits2::eFragmentShader;
+    constexpr auto access = vk::AccessFlagBits2::eShaderSampledRead;
+    if (!depth_frag) CreateResampleResources();
+    scheduler.NoteForeignBind();
+    scheduler.EndRendering();
+    vk::Image src;
+    if (ProxyCurrent(original)) {
+        auto& e = Get(id);
+        Transition(e, original.aspect_mask, layout, stage, access);
+        src = vk::Image(e.image);
+    } else {
+        runtime.Transit(&original, layout, stage, access);
+        runtime.FlushBarriers();
+        src = original.GetImage();
+    }
+    Resample(src, dst, original, dst_size, false, samples);
+}
+vk::Pipeline SceneTargets::ResamplePipeline(vk::Format format, bool stencil, u32 samples) {
     const bool stencil_bits = stencil && !depth_stencil_frag;
-    const std::pair key{format, stencil};
+    const std::tuple key{format, stencil, samples};
     for (const auto& [k, pipeline] : resample_pipelines) if (k == key) return *pipeline;
     const vk::PipelineInputAssemblyStateCreateInfo input_assembly{
         .topology = vk::PrimitiveTopology::eTriangleList,
     };
     const vk::PipelineMultisampleStateCreateInfo multisampling{
-        .rasterizationSamples = vk::SampleCountFlagBits::e1,
+        .rasterizationSamples = samples == 4 ? vk::SampleCountFlagBits::e4 : vk::SampleCountFlagBits::e1,
     };
     // Reference, compare and write masks are static; the exported value replaces the reference.
     const vk::StencilOpState stencil_op{

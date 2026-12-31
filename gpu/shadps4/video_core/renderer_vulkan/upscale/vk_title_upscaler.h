@@ -92,6 +92,18 @@ public:
     [[nodiscard]] bool SmaaReadsSmall() const;
     /// The display pass: a frame ends.
     void OnFrameStart();
+    /// PORT-PAD3, for vk_world_layer.h. This frame's picture is to be taken after the game's SMAA, by SGSR 1, to 1920x1080.
+    [[nodiscard]] bool SmaaFirst() const;
+    /// And the tone mapping has been drawn, SMAA not yet.
+    [[nodiscard]] bool WaitsForSmaa() const {
+        return SmaaFirst() && !done && tone_output && !blend_drawn;
+    }
+    /// The words of the world are not in this frame's scene, nor their vectors.
+    void WordsApart(bool apart) noexcept {
+        words_apart = apart;
+    }
+    /// A colour picture of the game's, to be written by a compute pass.
+    [[nodiscard]] vk::ImageView StorageView(VideoCore::ImageId id);
     /// PORT-PAD3: the frame's scene has ended. Unlike AfterSceneEnd(), a later pass with three targets and a depth
     /// buffer (the game has one after the tone mapping) does not take it back.
     [[nodiscard]] bool SceneDone() const noexcept {
@@ -150,6 +162,7 @@ private:
     bool blend_seen = false;  ///< this frame has had that pass after the scene's end
     bool blend_known = false; ///< and the last one
     bool blend_unfit = false; ///< that pass's target cannot be drawn reduced and written back
+    bool words_apart = false; ///< vk_world_layer.h
     bool took_blend = false;  ///< the picture upscaled last was that pass's
     std::atomic<bool> want_motion{false};
     vk::UniqueDescriptorSetLayout sgsr_layout;
@@ -173,7 +186,7 @@ private:
         vk::Format format{};
         vk::UniqueImageView view;
     };
-    std::array<ViewEntry, 6> views;
+    std::array<ViewEntry, 8> views;
     u32 next_view = 0;
 
     // Reactive mask (setting `reactive`): the color before the transparents, and now.

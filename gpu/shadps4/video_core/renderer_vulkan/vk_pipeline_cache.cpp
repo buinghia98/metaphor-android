@@ -55,6 +55,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/upscale/vk_world_layer.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
@@ -1277,6 +1278,32 @@ void NoteDrawTarget(const AmdGpu::Regs& regs) {
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
                                                            const PreparedDraw* prepared,
                                                            bool indirect) {
+    if (indirect) world_open = 0; // PORT-PAD3
+    sel.world = 0;
+    const auto* pipeline = SelectGraphicsPipeline(params, world_open ? nullptr : prepared, indirect);
+    if (!pipeline && sel.world) {
+        // The layer's pipeline is still being made: this word and those after it as the game draws them.
+        world_open = 0;
+        pipeline = SelectGraphicsPipeline(params, nullptr, indirect);
+    }
+    NoteWorld(pipeline);
+    return pipeline;
+}
+
+void PipelineCache::NoteWorld(const GraphicsPipeline* pipeline) { // PORT-PAD3
+    if (!pipeline) return;
+    if (world_open) {
+        if (pipeline->GetGraphicsKey().motion_vectors != WorldLayer::Kind) world_open = 0;
+    } else if (const u32 samples = WorldLayer::Live(); samples && liverpool->regs.num_indices <= 6 &&
+                                                       pipeline->GetGraphicsKey().mrt_mask == 1 &&
+                                                       pipeline->GetStage(SwStage::Fragment).pgm_hash == WorldLayer::ColorTable) {
+        world_open = samples;
+        world_target = liverpool->regs.color_buffers[0].Address();
+    }
+}
+
+const GraphicsPipeline* PipelineCache::SelectGraphicsPipeline(const DrawIndirectParams params,
+                                                              const PreparedDraw* prepared, bool indirect) {
     used_prepared = nullptr;
     NoteFrameForCache();
     NoteDrawTarget(liverpool->regs);
@@ -1324,7 +1351,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         return found->second.get();
     }
     // bbport BB_ASYNC_PIPELINES: being compiled on a worker, or to be; or a background preload.
-    const bool skippable = AsyncSkippable(sel, indirect);
+    const bool skippable = sel.world || AsyncSkippable(sel, indirect); // PORT-PAD3 (GetGraphicsPipeline has another then)
     if (const auto pending = pending_graphics.find(sel.graphics_key); pending != pending_graphics.end()) {
         const std::shared_ptr<PendingPipeline> job = pending->second;
         if (!job->IsDone()) {
@@ -1896,6 +1923,7 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
     const bool motion_possible = MotionPossible(regs, num_bound);
     sel.motion = false;
     sel.layer = false;
+    sel.world = 0;
 
     // Compile and bind shader stages
     if (!RefreshGraphicsStages(sel)) {
@@ -1930,6 +1958,8 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         if (sel.motion && !RefreshGraphicsStages(sel)) {
             return false;
         }
+    } else if (!sel.worker && WorldDraw(regs, num_bound, sel.infos[static_cast<u32>(Shader::SwStage::Fragment)])) { // PORT-PAD3
+        sel.world = world_open; // (its programs are the game's own)
     } else if (WordsMotion(regs, num_bound, sel.infos[static_cast<u32>(Shader::SwStage::Vertex)],
                            sel.infos[static_cast<u32>(Shader::SwStage::Fragment)])) { // PORT-PAD3
         sel.motion = true;
@@ -2029,6 +2059,14 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         key.write_masks[out] = vk::ColorComponentFlags{mask};
         key.color_samples[out] = 1;
         key.cb_shader_mask.raw |= 0xfu << (4 * out);
+    }
+
+    if (sel.world) { // PORT-PAD3
+        key.motion_vectors = WorldLayer::Kind;
+        LayerBlend(regs, sel.infos[static_cast<u32>(Shader::SwStage::Fragment)], &key.blend_controls[0], nullptr, true);
+        if (sel.world > 1) {
+            key.color_samples[0] = key.depth_samples = key.num_samples = color_samples = u8(sel.world);
+        }
     }
 
     // Force all color samples to match depth samples to avoid unsupported MSAA configuration

@@ -17,6 +17,7 @@
 #include "bbport_ui2d.h"
 #include "common/types.h"
 #include "video_core/renderer_vulkan/upscale/title_scene.h"
+#include "video_core/renderer_vulkan/upscale/vk_world_layer.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/texture_cache/image.h"
 
@@ -88,6 +89,10 @@ public:
     void NotePicture(VideoCore::ImageId id, bool swapped) noexcept;
     /// A compute pass of the game writes the picture at this guest address.
     void NoteWrite(u64 address);
+    /// The world's words in a layer of their own (vk_world_layer.h), as it is before this OnDraw.
+    void SetWorld(const WorldLayer::ForGenerator& world) noexcept;
+    /// The generated frame is made with layers (native_fg_layer), so with that one too.
+    [[nodiscard]] static bool TakesLayers() noexcept;
     /// Whether OnDraw has a use for an interface draw's box now.
     [[nodiscard]] bool WantsBox() const noexcept;
     /// `real`, the finished frame (General, sampled), into `to` (undefined content, transfer destination; left in

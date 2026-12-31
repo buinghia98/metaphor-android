@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// PORT-PAD3 The layer of the world's words and bubbles (vk_world_layer.cpp) over the game's picture: colour that is
+// already multiplied by its cover, and what it lets through. Both keep the game's order of the channels.
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform sampler2D layer;
+layout(set = 0, binding = 1, rgba16f) uniform image2D pic;
+layout(push_constant) uniform PC { int W, H; uint smaller; } pc; // smaller: the picture has fewer points than the layer
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    vec4 l;
+    if (pc.smaller == 0u) {
+        l = texelFetch(layer, p, 0);
+    } else {
+        vec2 size = vec2(pc.W, pc.H), uv = (vec2(p) + 0.5) / size, d = 0.25 / size;
+        l = 0.25 * (textureLod(layer, uv + d, 0.0) + textureLod(layer, uv - d, 0.0) +
+                    textureLod(layer, uv + vec2(d.x, -d.y), 0.0) + textureLod(layer, uv + vec2(-d.x, d.y), 0.0));
+    }
+    if (l == vec4(0.0, 0.0, 0.0, 1.0)) return;
+    vec4 c = imageLoad(pic, p);
+    imageStore(pic, p, vec4(c.rgb * l.a + l.rgb, c.a));
+}

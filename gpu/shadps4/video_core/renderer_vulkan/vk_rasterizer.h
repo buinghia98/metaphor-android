@@ -31,6 +31,7 @@
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/upscale/vk_native_fg.h"
+#include "video_core/renderer_vulkan/upscale/vk_world_layer.h"
 #include "video_core/renderer_vulkan/upscale/vk_title_upscaler.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -539,6 +540,7 @@ private:
     /// Upscaling for titles other than Bloodborne (upscale/), else null.
     std::unique_ptr<TitleUpscaler> title_upscaler;
     std::unique_ptr<NativeFg> native_fg; ///< PORT-PAD3
+    std::unique_ptr<WorldLayer> world_layer; ///< PORT-PAD3
     /// BB_HIDDEN_CULL: whether the draw (a MeshLod::Draw) is left out.
     template <class Mesh>
     bool LeaveHidden(const GraphicsPipeline* pipeline, const Mesh& mesh);

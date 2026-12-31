@@ -107,6 +107,9 @@ inline std::atomic<int> native_fg_skip{-1};
 /// The interface as a layer of its own, filled by its own draws. -1: BB_NATIVE_FG_LAYER (0). 0 off, 1 the generated
 /// frame takes it; to measure: 2 filled only, 3 filled and compared with the real frame, 4 as 1 and compared whole.
 inline std::atomic<int> native_fg_layer{-1};
+/// Words floating in the world and speech bubbles in a 1080p layer of their own, outside SGSR 1 and Native FG
+/// (upscale/vk_world_layer.h). -1: BB_NATIVE_FG_WORLD (0). 0 off, 1 on, 2 with four samples a pixel.
+inline std::atomic<int> native_fg_world{-1};
 
 /// Measuring on the device without a restart (docs/mt/perf.md "The city"). 1: the mesh lists' report every 5 s, who
 /// writes GPU-written ranges, and one frame's passes and proxy copies named in the log. 0: off.

@@ -3,6 +3,7 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
@@ -64,6 +65,9 @@ public:
                 vk::PipelineStageFlags2 = vk::PipelineStageFlagBits2::eComputeShader,
                 vk::AccessFlags2 = vk::AccessFlagBits2::eShaderRead);
     void NativeAccess(VideoCore::Image&, vk::AccessFlags2);
+    /// PORT-PAD3: the newest content of a depth picture (not its stencil) into another of the same format, of any size
+    /// and samples, by the nearest texel. `dst` is and stays a depth and stencil attachment.
+    void EnlargeDepth(VideoCore::ImageId, vk::Image dst, vk::Extent2D size, u32 samples);
     /// The proxy of `image` for sampling when it holds the current content (else nullopt: the
     /// native image is current). Transitions only after other use (attachment, copy).
     /// Mipmapped targets have one proxy per level: views of one level only.
@@ -117,8 +121,8 @@ private:
     bool Blittable(vk::Format) const;
     bool ShaderResampled(const VideoCore::Image&) const;
     void Resample(vk::Image src, vk::Image dst, const VideoCore::Image& original,
-                  vk::Extent2D dst_size);
-    vk::Pipeline ResamplePipeline(vk::Format, bool stencil);
+                  vk::Extent2D dst_size, bool with_stencil = true, u32 samples = 1);
+    vk::Pipeline ResamplePipeline(vk::Format, bool stencil, u32 samples);
     void CreateResampleResources();
     void Transition(Entry&, vk::ImageAspectFlags, vk::ImageLayout,
                     vk::PipelineStageFlags2, vk::AccessFlags2);
@@ -142,6 +146,6 @@ private:
     vk::UniqueShaderModule fs_tri_vert, depth_frag, depth_stencil_frag, stencil_bits_frag;
     vk::UniqueDescriptorSetLayout resample_set_layout;
     vk::UniquePipelineLayout resample_layout;
-    std::vector<std::pair<std::pair<vk::Format, bool>, vk::UniquePipeline>> resample_pipelines;
+    std::vector<std::pair<std::tuple<vk::Format, bool, u32>, vk::UniquePipeline>> resample_pipelines;
 };
 } // namespace Vulkan

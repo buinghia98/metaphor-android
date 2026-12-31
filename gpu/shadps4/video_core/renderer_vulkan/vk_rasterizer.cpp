@@ -120,6 +120,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
         title_upscaler->SetObjectMotion(object_motion.get());
         native_fg = std::make_unique<NativeFg>(instance, scheduler, texture_cache, runtime, *scene_targets);
         title_upscaler->SetNativeFg(native_fg.get()); // PORT-PAD3
+        world_layer = std::make_unique<WorldLayer>(instance, scheduler, texture_cache, runtime, *scene_targets, *title_upscaler);
     }
     scheduler.EnableTimeline();
     submit_pace = SubmitPace::Pace{SubmitPace::Settings::From(
@@ -803,6 +804,10 @@ static bool WordWithVectors(const GraphicsPipelineKey& key) {
 static bool WithLayer(const GraphicsPipelineKey& key) {
     return key.motion_vectors == Shader::InterfaceLayer::Kind;
 }
+/// A word or a bubble of the world that goes into its layer.
+static bool IntoWorld(const GraphicsPipelineKey& key) {
+    return key.motion_vectors == WorldLayer::Kind;
+}
 static u32 GameTargets(const GraphicsPipelineKey& key) {
     return WordWithVectors(key) || WithLayer(key) ? 1u : u32(key.num_color_attachments);
 }
@@ -885,10 +890,13 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
     [](auto& upscaler) {
         if constexpr (requires { upscaler.WantMotion(true); }) upscaler.WantMotion(NativeFg::Wanted());
     }(*title_upscaler);
-    if (NativeFg::Wanted() && draw.width == 1920 && draw.height == 1080 &&
+    // (The key's own: a register left over by an earlier pass need not be a target.)
+    const bool swapped = (key.mrt_mask & 1) && key.color_buffers[0].swizzle.r == AmdGpu::CompSwizzle::Blue;
+    if (NativeFg::Wanted() && (key.mrt_mask & 1) && draw.width == 1920 && draw.height == 1080 &&
         draw.color_format == u32(vk::Format::eR16G16B16A16Sfloat)) { // PORT-PAD3
-        native_fg->NotePicture(color, regs.color_buffers[0].Swizzle().r == AmdGpu::CompSwizzle::Blue);
+        native_fg->NotePicture(color, swapped);
     }
+    if (world_layer) world_layer->Before(draw, color, depth, IntoWorld(key) ? key.num_samples : 0); // PORT-PAD3
     title_upscaler->OnDraw(draw, ps, color, depth);
     if (NativeFg::Wanted() && title_upscaler->SceneDone()) { // PORT-PAD3
         const bool flat = Draws2D(pipeline);
@@ -912,8 +920,9 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
                           : TintHolds(regs, vs, ps)                    ? Kind::Tint
                           : !PipelineCache::TintGrid(regs, vs, ps) && PipelineCache::LayerBlend(regs, ps) ? Kind::Late
                                                                        : Kind::Other;
+        if (world_layer) native_fg->SetWorld(world_layer->Taken());
         native_fg->OnDraw(draw, color, true, flat, box, kind,
-                          regs.color_buffers[0].Swizzle().r == AmdGpu::CompSwizzle::Blue);
+                          swapped);
         if (native_fg->TakeUnknown()) {
             const auto& blend = regs.blend_control[0];
             std::printf("Native FG: %s the draw vs %08llx ps %08llx n %u 2D %d: write %x blend %u color %u %u %u "
@@ -926,6 +935,7 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
                         u32(regs.color_control.rop3));
         }
     }
+    if (world_layer) world_layer->After(draw, key.mrt_mask && key.write_masks[0]); // (Native FG has its picture)
 }
 
 void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
@@ -2030,6 +2040,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                 title_moving = title_drawn = 0;
             }
             title_upscaler->OnFrameStart();
+            if (world_layer) world_layer->FrameStart(); // PORT-PAD3
             scene_started = false;
         }
         title_display = display;
@@ -2089,7 +2100,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         const auto& regs = Regs();
         const u64 index_size =
             regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16 ? 2 : 4;
-        soft = soft_half->Decide(
+        soft = !IntoWorld(pipeline->GetGraphicsKey()) && soft_half->Decide(
             {.pipeline = *pipeline,
              .regs = regs,
              .color = cb_descs[0].first,
@@ -4148,6 +4159,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         !title_upscaler ? 5
         : BbLive::scene_mip_bias.load(std::memory_order_relaxed) == 0 ? 9 : 2;
     if (!pipeline->IsCompute() && !BbToggle::Disabled(BbToggle::SceneMipBias) &&
+        !IntoWorld(static_cast<const GraphicsPipeline*>(pipeline)->GetGraphicsKey()) && // PORT-PAD3: drawn at full size
         std::popcount(static_cast<const GraphicsPipeline*>(pipeline)->GetGraphicsKey().mrt_mask &
                       0xff) >= least_targets) {
         sampler_lod_bias = title_upscaler ? title_upscaler->MipBias() : upscaler->SceneMipBias();
@@ -6002,7 +6014,7 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     // same image through the guest's native descriptor during this draw.
     // Below 1080p the whole frame is reduced without an upscaler, what follows the scene with one (bbport_output.h).
     const bool whole = title_upscaler && title_upscaler->DrawnSmall();
-    bool reduced = BbOutput::Reduce(RasterScaling(), whole, scene_started, key.num_samples);
+    bool reduced = BbOutput::Reduce(RasterScaling(), whole, scene_started, IntoWorld(key) ? 1 : key.num_samples);
     // BB_SCENE_DEBUG=<file>: once the file exists, why the passes of one frame keep the
     // native size (see NoteFrameStart).
     const bool debug_pass = scene_debug_frame && scene_started;
@@ -6118,7 +6130,7 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
             image = &texture_cache.GetImage(image_id);
         }
         texture_cache.UpdateImage(image_id);
-        runtime.SetBackingSamples(image, key.color_samples[cb]);
+        runtime.SetBackingSamples(image, IntoWorld(key) ? 1 : key.color_samples[cb]); // PORT-PAD3 (the layer's own)
         const auto& image_view = texture_cache.FindRenderTarget(image_id, desc);
         const auto slice = image_view.info.range.base.layer;
         const auto mip = image_view.info.range.base.level;
@@ -6386,6 +6398,10 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     // bbport: object motion vector attachment of G-buffer pipelines.
     if (WithLayer(key)) { // PORT-PAD3
         native_fg->AttachLayer(state);
+    } else if (IntoWorld(key)) {
+        world_layer->Attach(state);
+        target_scale = {1.0f, 1.0f};
+        push_data.scene_size = 0;
     } else if (key.motion_vectors) {
         object_motion->Attach(state, state.width, state.height);
         if (native_fg && WordWithVectors(key)) native_fg->NoteWord(); // PORT-PAD3

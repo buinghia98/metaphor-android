@@ -104,6 +104,7 @@ struct PipelineSelection {
     GraphicsPipelineKey graphics_key{};
     bool motion = false;
     bool layer = false; ///< PORT-PAD3: InterfaceLayer
+    u32 world = 0;      ///< PORT-PAD3: WorldLayer, its samples a pixel
     DrawIndirectParams draw_indirect_params{};
     struct PrepWorker* worker{}; ///< set: read-only selection for a draw-preparation worker
 };
@@ -135,7 +136,7 @@ public:
     /// PORT-PAD3: whether a 2D draw with these registers can be told in a layer of premultiplied colour and transmittance,
     /// and how it is blended and written there.
     static bool LayerBlend(const AmdGpu::Regs& regs, const Shader::Info* fs, AmdGpu::BlendControl* blend = nullptr,
-                           u32* write_mask = nullptr);
+                           u32* write_mask = nullptr, bool world = false);
     /// The game's tint of the whole picture: a grid of plain colour. Drawn over black and over white instead.
     static bool TintGrid(const AmdGpu::Regs& regs, const Shader::Info* vs, const Shader::Info* fs);
 
@@ -225,6 +226,12 @@ private:
     /// vertex stage `vs` (user data current) has a bone palette (RefreshGraphicsKey).
     static bool MotionPossible(const AmdGpu::Regs& regs, u32 num_bound);
     static bool MotionWanted(const Shader::Info* vs);
+    /// PORT-PAD3: a word or a bubble of the world that goes into WorldLayer; `world_open` says when.
+    bool WorldDraw(const AmdGpu::Regs& regs, u32 num_bound, const Shader::Info* fs) const;
+    void NoteWorld(const GraphicsPipeline* pipeline);
+    const GraphicsPipeline* SelectGraphicsPipeline(const DrawIndirectParams params, const PreparedDraw* prepared, bool indirect);
+    u32 world_open = 0;    ///< samples; not 0 from the colour table to the first draw after it that is no such word
+    u64 world_target = 0;  ///< the colour table's target
     /// PORT-PAD3: an interface draw that fills Native FG's layer too, while there is one.
     static bool FillsLayer(const AmdGpu::Regs& regs, u32 num_bound, const Shader::Info* vs, const Shader::Info* fs);
     /// PORT-PAD3: a word in the scene that gets vectors (ObjectMotion::WordsWanted): known by both its programs.
@@ -247,6 +254,7 @@ private:
         boost::container::static_vector<Stage, 2> stages;
         bool motion = false;
         bool layer = false; ///< PORT-PAD3
+        u32 world = 0;      ///< PORT-PAD3
     };
     static constexpr size_t RememberedSlots = 4096;
     void InitRememberedSelection();

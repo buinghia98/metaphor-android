@@ -150,6 +150,7 @@ add_host_shader(nfg/compose.comp nfg_compose_comp)
 add_host_shader(nfg/resolve2.comp nfg_resolve_layers_comp LAYERS=1)
 add_host_shader(nfg/bare.comp nfg_bare_comp)
 add_host_shader(nfg/layers.comp nfg_layers_comp)
+add_host_shader(world_layer.comp world_layer_comp) # PORT-PAD3
 add_host_shader(taa_sharpen.comp taa_sharpen_comp)
 add_host_shader(taa_sharpen.comp taa_sharpen_ldr_comp LDR_OUTPUT=1)
 add_host_shader(fsr4_color.comp fsr4_decode_comp)
