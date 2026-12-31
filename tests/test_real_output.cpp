@@ -88,7 +88,7 @@ int main() {
                 const bool upscaler = bits & 1, taa = bits & 2, certain = bits & 4;
                 const auto with = FramePlan(upscaler, taa, certain, 2, 0, drawn, true), without = FramePlan(upscaler, taa, certain, 2, 0, drawn);
                 assert(!without.watch && !(with.watch && with.active));
-                assert(with.watch == (!upscaler && !taa && certain && (BbOutput::WatchBelow1080 || drawn == Size{})));
+                assert(with.watch == (!upscaler && !taa && certain));
                 assert(with.active == without.active && with.taa == without.taa && with.size == without.size &&
                        with.after == without.after && with.whole == without.whole);
             }

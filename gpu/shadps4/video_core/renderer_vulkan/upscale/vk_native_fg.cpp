@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,6 +19,7 @@
 #include <vk_mem_alloc.h>
 
 #include "bbport_live.h"
+#include "bbport_output.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/cache_storage.h"
 #include "video_core/host_shaders/nfg_atom_comp.h"
@@ -179,7 +181,7 @@ struct NativeFg::Impl {
     struct Slot {
         Picture z, dz, v, e, df; ///< render size: depth, dilated depth and vectors, edge distance, dither region
         Picture pre;             ///< display size: the frame without interface
-        Picture bare;            ///< 1920x1080, with layers: the picture before the tint, sRGB code, past 1 too
+        Picture bare;            ///< the drawn size (LayerSize), with layers: the picture before the tint, sRGB code, past 1 too
         u64 bare_of = 0;
         bool words_apart = false; ///< and no word of the world in it
         u64 scene_of = 0, pre_of = 0, whole_of = 0, no_vectors_of = 0;
@@ -194,7 +196,10 @@ struct NativeFg::Impl {
     Picture layer, gen, s1, sw; ///< display size, the static weights a quarter of it a side
     Picture unused;
     std::array<vk::UniqueImageView, 3> swapped_views; ///< of `over` and `tint`, to read them where red and blue are changed over
-    Picture over, tint[2];      ///< the interface's layer; the tint over black and over white
+    /// The interface's layer, of 1920x1080: a smaller frame fills its corner, and a pass at the full size still fits into it.
+    /// The tint over black and over white: smooth, read by its share of the picture, so one size does for all.
+    Picture over, tint[2];
+    SceneResolution::Size bare_size{};
     HostBuffer stats;
     std::vector<vk::Image> fresh; ///< made and still to be brought to General
     u32 width = 0, height = 0, out_width = 0, out_height = 0;
@@ -513,11 +518,29 @@ struct NativeFg::Impl {
         std::printf("Native FG: display %ux%u, %.0f MB\n", w, h, double(bytes) / 1048576.0);
     }
 
+    /// What the interface is drawn at: the output's size below 1080p, with an upscaler or without. (Not on a
+    /// screen of another shape: the output is then never this size, and there are no layers, as before.)
+    static SceneResolution::Size LayerSize() {
+        return BbOutput::Shape() == 1.0f ? BbOutput::Drawn() : SceneResolution::Size{};
+    }
+
     void EnsureLayers() {
-        if (over.view) return;
+        const auto size = LayerSize();
+        if (over.view && size == bare_size) return;
         scheduler.EndRendering();
         bytes = 0;
-        for (auto& s : slots) Make(s.bare, vk::Format::eR16G16B16A16Sfloat, GameWidth, GameHeight);
+        for (auto& s : slots) {
+            // Another output: commands recorded so far may still read the old one.
+            if (s.bare.view) scheduler.DeferOperation([old = std::make_shared<Picture>(std::move(s.bare))] {});
+            Make(s.bare, vk::Format::eR16G16B16A16Sfloat, size.width, size.height);
+            s.bare_of = 0;
+        }
+        bare_size = size;
+        if (over.view) {
+            Settle();
+            std::printf("Native FG: the interface's layers used at %ux%u\n", size.width, size.height);
+            return;
+        }
         Make(over, vk::Format::eR16G16B16A16Sfloat, GameWidth, GameHeight, true);
         for (auto& t : tint) Make(t, vk::Format::eR16G16B16A16Sfloat, TintWidth, TintHeight, true);
         for (u32 i = 0; const Picture* p : {&over, &tint[0], &tint[1]}) {
@@ -530,8 +553,8 @@ struct NativeFg::Impl {
             }));
         }
         Settle();
-        std::printf("Native FG: the interface's layers %ux%u, tint %ux%u, %.0f MB\n", GameWidth, GameHeight, TintWidth,
-                    TintHeight, double(bytes) / 1048576.0);
+        std::printf("Native FG: the interface's layers %ux%u, used at %ux%u, tint %ux%u, %.0f MB\n", GameWidth, GameHeight,
+                    size.width, size.height, TintWidth, TintHeight, double(bytes) / 1048576.0);
     }
 
     // ---- recording -------------------------------------------------------------------------------
@@ -708,7 +731,7 @@ struct NativeFg::Impl {
         scheduler.EndRendering();
         OpenTimes();
         const Source from = ReadPicture(color);
-        if (from.width != GameWidth || from.height != GameHeight) return;
+        if (from.width != bare_size.width || from.height != bare_size.height) return;
         lay = {.begun = frame, .swapped = swapped, .world = world_now.layer, .world_swapped = world_now.swapped};
         picture = color;
         picture_uid = texture_cache.GetImage(color).image_uid;
@@ -716,12 +739,12 @@ struct NativeFg::Impl {
         s.bare_of = frame;
         s.words_apart = world_now.apart;
         Marked({8, 9});
-        scheduler.Record([this, view = from.view, to = *s.bare.view, slice = time_slice, swapped](vk::CommandBuffer cmd) {
+        scheduler.Record([this, view = from.view, to = *s.bare.view, slice = time_slice, swapped, size = bare_size](vk::CommandBuffer cmd) {
             Barrier(cmd);
             Mark(cmd, slice, 8);
-            const BarePush push{s32(GameWidth), s32(GameHeight), swapped ? 1u : 0u};
+            const BarePush push{s32(size.width), s32(size.height), swapped ? 1u : 0u};
             Dispatch(cmd, bare, {{Kind::Sampled, view}, {Kind::Storage, to}}, &push, sizeof(push),
-                     (GameWidth + 15) / 16, (GameHeight + 15) / 16);
+                     (size.width + 15) / 16, (size.height + 15) / 16);
             const vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
             cmd.clearColorImage(vk::Image(over.image), vk::ImageLayout::eGeneral,
                                 vk::ClearColorValue{std::array{0.0f, 0.0f, 0.0f, 1.0f}}, range);
@@ -770,7 +793,7 @@ struct NativeFg::Impl {
         }
         lay = {};
         level = LayerLevel();
-        building = level != LayersOff && ready && !failed && out_width == GameWidth && out_height == GameHeight &&
+        building = level != LayersOff && ready && !failed && SceneResolution::Size{out_width, out_height} == LayerSize() &&
                    last_scene && frame - last_scene < LayerLinger && frame >= rest_until;
         if (building) EnsureLayers();
         layers_live.store(building, std::memory_order_relaxed);

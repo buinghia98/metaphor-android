@@ -59,14 +59,12 @@ final class GraphicsRule {
         if (upscaler==null || upscaler.isEmpty() || upscaler.equals("off")) {
             if ("taa".equals(ini.get("aa")))
                 return "Without Snapdragon GSR 1, speech bubbles and floating words stay in the scene: they are generated with it and may tear.";
-            if (m.matches() && Integer.parseInt(m.group(2))<1080)
-                return "Upscaling is off: below 1080p output Native FG then generates nothing yet. Choose the 1080p output, or Snapdragon GSR 1, on the Graphics page.";
             if ("native".equals(size) && !"0".equals(ini.get("screen_shape")))
                 return "Upscaling is off: with the Display native output on a screen that is not 16:9, Native FG then generates nothing. 1080p does.";
             return "Upscaling is off: Native FG without an upscaler is new and has not been tried on a device yet. If no frames are generated, choose Snapdragon GSR 1 on the Graphics page.";
         }
         if (m.matches() && Integer.parseInt(m.group(2))<1080)
-            return "Below 1080p output the interface, speech bubbles and floating words are not kept apart: they may tear while you turn.";
+            return "Below 1080p output with an upscaler, speech bubbles and floating words stay in the scene: they may tear while you turn.";
         if ("native".equals(size) && !"0".equals(ini.get("screen_shape")))
             return "With the Display native output on a screen that is not 16:9, speech bubbles and floating words stay in the scene and may tear. 1080p keeps them apart.";
         if (!upscaler.equals("sgsr1"))

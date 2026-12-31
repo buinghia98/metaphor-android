@@ -65,10 +65,6 @@ inline bool Reduce(bool scaling, bool whole, bool scene_started, std::uint32_t s
     return scaling && samples == 1 && (whole || scene_started);
 }
 
-/// PORT-PAD3 Native FG without an upscaler also below 1080p. Not until its picture before the tint has the drawn size
-/// (vk_native_fg.cpp EnsureLayers): it would find no picture to generate from.
-inline constexpr bool WatchBelow1080 = false;
-
 /// What a title's upscaler does with the next frame.
 struct Plan {
     bool active = false; ///< jitter, motion vectors, and a resolve at the scene's end
@@ -96,7 +92,7 @@ inline Plan FramePlan(bool upscaler, bool taa, bool certain, int preset, int per
     }
     p.after = upscale;
     p.whole = !upscale && drawn != Vulkan::SceneResolution::Size{};
-    p.watch = frames && !upscaler && !p.taa && certain && (WatchBelow1080 || !p.whole);
+    p.watch = frames && !upscaler && !p.taa && certain;
     return p;
 }
 

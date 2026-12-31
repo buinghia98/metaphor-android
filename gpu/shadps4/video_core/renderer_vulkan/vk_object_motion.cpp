@@ -12,6 +12,7 @@
 #include "bbport_settings.h"
 #include "bbport_toggles.h"
 #include "shader_recompiler/runtime_info.h"
+#include "video_core/renderer_vulkan/bb_effects.h"
 #include "video_core/renderer_vulkan/upscale/vk_native_fg.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -62,7 +63,9 @@ bool ObjectMotion::WordsWanted() noexcept {
     }();
     const int live = BbLive::native_fg_words.load(std::memory_order_relaxed);
     return (live < 0 ? started : live) > 0 && words_possible.load(std::memory_order_relaxed) &&
-           NativeFg::Wanted() && BbSettings::Get().upscaler == BbSettings::UpscalerSgsr1 &&
+           NativeFg::Wanted() &&
+           (BbSettings::Get().upscaler == BbSettings::UpscalerSgsr1 ||
+            (BbSettings::Get().upscaler == BbSettings::UpscalerOff && Effects::AaMode() != Effects::AaTaa)) &&
            BbLive::object_motion.load(std::memory_order_relaxed) != 0;
 }
 
