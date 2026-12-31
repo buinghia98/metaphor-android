@@ -51,9 +51,12 @@ public final class GraphicsRuleTest {
             check(GraphicsRule.nativeLimits(full).contains("not smooth"),"no upscaler, 1080p and above");
         for (String size:new String[]{"output_res=1600x900","output_res=1280x720"})
             check(GraphicsRule.nativeLimits(ini("upscaler=off",size)).isEmpty(),"no upscaler, "+size+": all of it");
-        for (String[] some:new String[][]{{"upscaler=gsr2"},{"upscaler=fsr3"},{"upscaler=off","aa=taa"},{"upscaler=sgsr1","preset=0"},{"upscaler=sgsr1","output_res=1280x720"},
-                {"upscaler=sgsr1","output_res=native"}})
+        for (String[] some:new String[][]{{"upscaler=sgsr1","preset=0"},{"upscaler=sgsr1","output_res=1280x720"},{"upscaler=sgsr1","output_res=native"},
+                {"upscaler=fsr3","output_res=native"},{"upscaler=off","aa=taa","output_res=native"}})
             check(GraphicsRule.nativeLimits(ini(some)).contains("may tear"),"said: "+some[0]);
+        for (String[] all:new String[][]{{"upscaler=fsr3","preset=1"},{"upscaler=gsr2"},{"upscaler=taau"},{"upscaler=fsr3","preset=0"},{"upscaler=fsr3","output_res=1600x900"},
+                {"upscaler=off","aa=taa","output_res=1600x900"},{"upscaler=fsr3","output_res=native","screen_shape=0"}})
+            check(GraphicsRule.nativeLimits(ini(all)).isEmpty(),"the words come after the upscale: "+all[0]);
         if (args.length>0) for (String name:new String[]{"shipped","native"}) try {
             Map<String,String> m=new LinkedHashMap<>();
             for (String line:java.nio.file.Files.readAllLines(java.nio.file.Paths.get(args[0],name+".ini")))

@@ -78,7 +78,7 @@ final class FrameGenDialog {
     static String summary(String frameGeneration,String upscaler,String lsfg,String model,boolean ready) {
         if (fsrOn(frameGeneration,upscaler,lsfg)) return "FSR 3.1 (Graphics settings)";
         if (lsfg==null || !lsfg.matches("[234]")) return "Frame generation off";
-        if (GraphicsRule.NATIVE.equals(model(model))) return "Native FG 2×"+("off".equals(upscaler) ? " (without an upscaler: untested)" : "");
+        if (GraphicsRule.NATIVE.equals(model(model))) return "Native FG 2×";
         boolean mako="mako".equals(model(model));
         if (!ready) return mako ? "MAKO-FG: download the model" : "Frame generation: needs Lossless.dll";
         return (mako ? "MAKO-FG " : "lsfg4".equals(model(model)) ? "LSFG 4.0 " : "Lossless Scaling ")+lsfg+"×";
@@ -95,7 +95,8 @@ final class FrameGenDialog {
             warning.setTypeface(Typeface.DEFAULT,Typeface.BOLD); warning.setTextSize(14);
         }
         note(box,"Bloodframe is this app's frame generation engine. It adds generated frames between the game's own, "
-            +"for smoother motion, with one of three models: Lossless Scaling's frame generation (LSFG 3.1 or the "
+            +"for smoother motion, with one of "+(Title.PATCHES ? "three models: " : "four models: Native FG (included, works from the game's own depth and motion), ")
+            +"Lossless Scaling's frame generation (LSFG 3.1 or the "
             +"experimental LSFG 4.0, both from your own Lossless.dll) or MAKO-FG (included with the app). It adds a little input lag "
             +"and works best when the game already runs at 30 FPS or more.",0.8f);
         TextView heading=new TextView(activity); heading.setText("Frame generation"); heading.setTextSize(15);
@@ -199,7 +200,7 @@ final class FrameGenDialog {
             +(Title.PATCHES ? " At the 30 FPS limit, the smoother frame timing applies after the next start of the game; "
                 +"until then the game keeps its own timing." : ""),0.7f);
 
-        // The three models are one choice (the dll row between them keeps them out of a RadioGroup).
+        // The models are one choice (the dll row between them keeps them out of a RadioGroup).
         // LSFG 4.0 has one model, in full precision: performance mode and FP16 are grayed out for it (their values are
         // kept for the others).
         // Native FG is 2x only and takes none of them.

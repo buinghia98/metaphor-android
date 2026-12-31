@@ -91,6 +91,7 @@ At every 16:9 output. On a OnePlus Pad 3 (Grand Trad, limit 30, 60 s each) nativ
 turning, native 1080p 60.0 and 51.5, GSR 1 preset 2 60.0 and 60.0. The log says once "Scene: no
 upscaler, depth and motion for Native FG at 1920x1080, taken after SMAA"; every 5 s "Native FG: ... generated" and "World layer".
 
-What does not apply with other settings is said on the page (`GraphicsRule.nativeLimits`): the layer for bubbles and words needs no
-upscaler, or GSR 1 below the native preset at 1080p or more; both layers a 16:9 picture. When Native FG is turned off in a running game, `graphics.state` also turns off the words' layer and the figures' motion;
+What does not apply with other settings is said on the page (`GraphicsRule.nativeLimits`): the layer for bubbles and words needs a 16:9
+picture, and with GSR 1 a preset below native at 1080p or more. With FSR 3.1, GSR 2, TAAU and TAA the words are drawn after the upscale
+and go into the layer there ("after the upscale" in the log); only FSR 3.1 at 1080p was tried on a device. When Native FG is turned off in a running game, `graphics.state` also turns off the words' layer and the figures' motion;
 their work at the game's start stays until the next one.

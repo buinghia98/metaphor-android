@@ -56,22 +56,21 @@ final class GraphicsRule {
     static String nativeLimits(Map<String,String> ini) {
         String upscaler=ini.get("upscaler"), size=ini.get("output_res");
         java.util.regex.Matcher m=java.util.regex.Pattern.compile("(\\d+)x(\\d+)").matcher(size==null || size.isEmpty() ? "1920x1080" : size);
+        boolean shaped="native".equals(size) && !"0".equals(ini.get("screen_shape")), small=m.matches() && Integer.parseInt(m.group(2))<1080;
+        // The words' layer (vk_world_layer.cpp, vk_title_upscaler.cpp SmaaFirst and WordsAfterwards) wants a 16:9 picture. With FSR 3.1,
+        // GSR 2, TAAU and TAA the words are drawn after the upscale; GSR 1 comes after them, at 1080p from a smaller scene.
+        final String apart="With the Display native output on a screen that is not 16:9, speech bubbles and floating words stay in the scene and may tear. 1080p keeps them apart.";
         if (upscaler==null || upscaler.isEmpty() || upscaler.equals("off")) {
-            if ("taa".equals(ini.get("aa")))
-                return "Without Snapdragon GSR 1, speech bubbles and floating words stay in the scene: they are generated with it and may tear.";
-            if ("native".equals(size) && !"0".equals(ini.get("screen_shape")))
-                return "Upscaling is off: with the Display native output on a screen that is not 16:9, Native FG then generates nothing. 1080p does.";
-            if (m.matches() && Integer.parseInt(m.group(2))<1080) return "";
+            if (shaped) return "taa".equals(ini.get("aa")) ? apart
+                : "Upscaling is off: with the Display native output on a screen that is not 16:9, Native FG then generates nothing. 1080p does.";
+            if (small) return "";
             return "Upscaling is off: the whole 1080p picture is drawn by the game. If it is not smooth while you turn, choose the 1600 x 900 output or Snapdragon GSR 1 on the Graphics page.";
         }
-        if (m.matches() && Integer.parseInt(m.group(2))<1080)
-            return "Below 1080p output with an upscaler, speech bubbles and floating words stay in the scene: they may tear while you turn.";
-        if ("native".equals(size) && !"0".equals(ini.get("screen_shape")))
-            return "With the Display native output on a screen that is not 16:9, speech bubbles and floating words stay in the scene and may tear. 1080p keeps them apart.";
-        if (!upscaler.equals("sgsr1"))
-            return "Without Snapdragon GSR 1, speech bubbles and floating words stay in the scene: they go through the upscaler and are generated with it, and may tear.";
+        if (shaped) return apart;
+        if (!upscaler.equals("sgsr1")) return "";
+        if (small) return "With Snapdragon GSR 1 below 1080p output, speech bubbles and floating words stay in the scene: they may tear while you turn.";
         if ("0".equals(ini.get("preset")))
-            return "At the Native render resolution, speech bubbles and floating words stay in the scene and may tear.";
+            return "With Snapdragon GSR 1 at the Native render resolution, speech bubbles and floating words stay in the scene and may tear.";
         return "";
     }
     // ---- The screen's shape (docs/mt/screen-shape.md; the same rules as src/screen_shape.h) ----
