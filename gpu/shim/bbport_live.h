@@ -110,6 +110,9 @@ inline std::atomic<int> native_fg_layer{-1};
 /// Words floating in the world and speech bubbles in a 1080p layer of their own, outside SGSR 1 and Native FG
 /// (upscale/vk_world_layer.h). -1: BB_NATIVE_FG_WORLD (0). 0 off, 1 on, 2 with four samples a pixel.
 inline std::atomic<int> native_fg_world{-1};
+/// Figures that move by themselves are kept apart from what is behind them in the generated frame (nfg/resolve2.comp,
+/// FIGURES); the rules' static candidate is not used then. -1: BB_NATIVE_FG_FIGURE (0). 0 off, 1 on.
+inline std::atomic<int> native_fg_figure{-1};
 
 /// Measuring on the device without a restart (docs/mt/perf.md "The city"). 1: the mesh lists' report every 5 s, who
 /// writes GPU-written ranges, and one frame's passes and proxy copies named in the log. 0: off.

@@ -120,6 +120,8 @@ bool ApplyByHand(const std::string& key, const std::string& value) {
         native_fg_world = value.empty() ? -1 : std::atoi(value.c_str());
     } else if (key == "native_fg_layer") {
         native_fg_layer = value.empty() ? -1 : std::atoi(value.c_str());
+    } else if (key == "native_fg_figure") {
+        native_fg_figure = value.empty() ? -1 : std::atoi(value.c_str());
     } else if (key == "native_fg_view" || key == "native_fg_rules") {
         const int chosen = value.empty() ? -1 : std::atoi(value.c_str());
         (key == "native_fg_view" ? native_fg_view : native_fg_rules) = chosen >= 0 && chosen < 64 ? chosen : -1;

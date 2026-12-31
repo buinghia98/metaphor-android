@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "video_core/renderer_vulkan/upscale/vk_native_fg.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "video_core/renderer_vulkan/upscale/vk_upscale_core.h"
 
@@ -466,7 +467,7 @@ struct UpscaleCore::Impl {
             push.ndc_sign[0] = in.ndc_sign[0];
             push.ndc_sign[1] = in.ndc_sign[1];
             push.reversed = range.reversed;
-            push.objects = in.object_motion ? (in.words ? 3u : 1u) : 0u;
+            push.objects = in.object_motion ? (in.words ? 3u : 1u) | (NativeFg::Figures() ? 4u : 0u) : 0u; // PORT-PAD3
             Dispatch(cmd, motion_pass,
                      {in.depth, in.object_motion ? in.object_motion : in.depth},
                      {*motion.view, *distance.view, *depth01.view},
