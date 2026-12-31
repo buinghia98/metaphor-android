@@ -83,6 +83,11 @@ public:
                                                   .imageExtent = {Cells * Cell, Cell, 1}});
     }
 
+    /// The number of the last picture taken.
+    [[nodiscard]] u32 Number() const {
+        return number;
+    }
+
     /// The fault made on purpose, to see that the counting finds it: now and then the picture of two before.
     bool Faulty() {
         return (BbOrder::Test() & BbOrder::Fault) && ++faults % 45 == 0;

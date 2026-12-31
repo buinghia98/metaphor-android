@@ -18,6 +18,7 @@
 
 #include <vk_mem_alloc.h>
 
+#include "bb_input_live.h"
 #include "bbport_live.h"
 #include "bbport_output.h"
 #include "shader_recompiler/runtime_info.h"
@@ -1292,6 +1293,13 @@ bool NativeFg::Figures() noexcept {
 u32 NativeFg::FramesCap() noexcept {
     static const int cap = std::clamp(EnvInt("BB_NATIVE_FG_FRAMES", 3), 0, 8);
     return u32(cap);
+}
+
+int NativeFg::Drain() noexcept {
+    static const int started = EnvInt("BB_NATIVE_FG_DRAIN", -1);
+    const int live = BbLive::native_fg_drain.load(std::memory_order_relaxed);
+    const int chosen = live == -1 ? started : live;
+    return chosen == -1 ? (BbInput::On() ? 2 : 0) : chosen;
 }
 
 /// The view that ran for a frame is chosen once for all of its steps: Generate reads it, then the presenter.

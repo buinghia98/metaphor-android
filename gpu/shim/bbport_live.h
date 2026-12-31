@@ -114,7 +114,14 @@ inline std::atomic<int> native_fg_world{-1};
 /// upscaler with a history; 0 as in the real frame; 2 as 1, places in the log. -1: BB_NATIVE_FG_WORLD_MOVE (1).
 inline std::atomic<int> native_fg_world_move{-1};
 /// Diagnosis of the shown pictures' order, bits (bb_order_probe.h). -1: BB_ORDER_TEST.
+/// PORT-PAD3: pictures a second told to the app instead of the real rate; 0: none, -1: the real one.
+inline std::atomic<int> pace_test{-1};
 inline std::atomic<int> order_test{-1};
+/// PORT-PAD3: the pad is read just in time (bb_input_live.h). -1: BB_INPUT_TIMING. 0 off, 1 on, 2-99 its reserve, 100+n: n ms after the slot.
+inline std::atomic<int> input_timing{-1};
+/// PORT-PAD3: Native FG leaves out a generated picture when more than so many stand at the app. -1: BB_NATIVE_FG_DRAIN. 0 off;
+/// negative below that: once, by hand.
+inline std::atomic<int> native_fg_drain{-1};
 /// Pre-rendered films (bb_film_order.h), bits: 1 never an older picture after a newer one, 2 the game's frames moved off
 /// the film's beat; -1: both. film_shift: milliseconds, once, by hand.
 inline std::atomic<int> film_order{-1};

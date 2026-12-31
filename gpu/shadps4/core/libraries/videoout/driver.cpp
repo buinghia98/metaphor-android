@@ -16,6 +16,7 @@
 #include <dirent.h>
 #include <unistd.h>
 #include "bb_film_order.h"
+#include "bb_input_live.h"
 #include "bbport_timeline.h"
 #include "common/assert.h"
 #include "bbport_tex_home.h"
@@ -650,6 +651,11 @@ static void PrintMemorySplit() {
 }
 
 void VideoOutDriver::Flip(const Request& req) {
+    Vulkan::FrameLatency::Mark(req.frame->latency_id, Vulkan::FrameLatency::Stage::SlotTaken); // PORT-PAD3
+    if (req.eop) {
+        BbInput::NoteTaken(req.blocked, (std::chrono::steady_clock::now() - req.queued).count(),
+                           presenter->Drawn(req.generated ? req.generated : req.frame));
+    }
     // bbport: frame generation: the generated frame goes first and the real one half a flip
     // interval later (the average of the last flips, so frames come at an even rate).
     using Clock = std::chrono::steady_clock;
@@ -1228,6 +1234,7 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
     // bbport: a frame is submitted: its CPU work duration goes to the performance hint session.
     BbAdpf::FrameSubmitted();
     const u64 latency_id = index == -1 ? 0 : Vulkan::FrameLatency::Begin(); // BB_LSFG_LATENCY
+    BbInput::TakeBlocked(); // PORT-PAD3
     Vulkan::Frame* frame;
     if (index == -1) {
         frame = presenter->PrepareBlankFrame(false);
@@ -1237,8 +1244,10 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
         const auto& group = port->groups[buffer.group_index];
         frame = presenter->PrepareFrame(group, buffer.address_left);
         frame->latency_id = latency_id;
+        Vulkan::FrameLatency::Mark(latency_id, Vulkan::FrameLatency::Stage::Prepared); // PORT-PAD3
     }
     Vulkan::Frame* const generated = presenter->TakeGeneratedFrame();
+    const s64 blocked = BbInput::TakeBlocked(); // PORT-PAD3
 
     {
         std::scoped_lock lock{mutex};
@@ -1249,6 +1258,8 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
             .flip_arg = flip_arg,
             .index = index,
             .eop = is_eop,
+            .blocked = blocked,
+            .queued = std::chrono::steady_clock::now(),
         });
     }
     request_cv.notify_one();

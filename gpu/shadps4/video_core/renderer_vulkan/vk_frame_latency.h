@@ -27,6 +27,9 @@ enum class Stage : u32 {
     GenReady,     ///< ... and its blit into the app's buffer finished
     RealHanded,   ///< the real frame was handed to the app
     RealReady,    ///< ... and its blit into the app's buffer finished
+    Prepared,     ///< PORT-PAD3: its commands are recorded, the command thread goes on
+    SlotTaken,    ///< PORT-PAD3: the present thread took the flip (the frame limit's slot; the game goes on)
+    GenDone,      ///< PORT-PAD3 Native FG: the generated frame is complete
     Count,
 };
 
@@ -34,6 +37,12 @@ bool Enabled();
 
 /// The game submitted a frame (sceGnmSubmitAndFlip, any thread).
 void NoteGameSubmit();
+
+/// PORT-PAD3: BB_LAT_LOG=<file> (with BB_LSFG_LATENCY=1): every step of every frame as a line "ns kind a b c", for
+/// joining with stamped input and SurfaceFlinger's times: M frame stage; Q frame, 0 generated 1 real, number of the
+/// picture (bb_order_probe.h); I buttons, left stick, right stick when the pad file changed; R a read of the pad.
+[[nodiscard]] bool Tracing();
+void Trace(char kind, u64 a, s64 b = 0, s64 c = 0, s64 at_ns = 0);
 
 /// A new record for a frame whose flip was just submitted; 0 when off.
 u64 Begin();

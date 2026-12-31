@@ -22,6 +22,7 @@
 #ifdef __ANDROID__
 #include "bb_framegen_scene.h"
 #include "bb_film_order.h"
+#include "bb_input_live.h"
 #endif
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "core/libraries/avplayer/avplayer.h"
@@ -861,7 +862,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         }
         swapchain.SetPicturesPerFrame(cycle ? 2 : 1);
         if (decision.feed) {
-            PresentWithNativeFg(frame, decision);
+            PresentWithNativeFg(frame, decision, latency_id);
             FrameLatency::Finish(latency_id, 2);
             free_frame();
             DebugState.IncFlipFrameNum();
@@ -900,6 +901,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     }
     FrameLatency::WatchTimeline(latency_id, FrameLatency::Stage::RealReady, instance.GetDevice(),
                                 present_scheduler.GetWorkSemaphore()->Handle(), last_present_tick);
+    if (latency_id) {
+        FrameLatency::Trace('Q', latency_id, 1, order_probe.Number());
+    }
     SendToApp();
     FrameLatency::Mark(latency_id, FrameLatency::Stage::RealHanded);
     FrameLatency::Finish(latency_id, 0);
@@ -1322,7 +1326,7 @@ void Presenter::PollNativeFg() {
     ApplyLsfgState(BbLsfgState::State{lsfg_requested});
 }
 
-void Presenter::PresentWithNativeFg(Frame* frame, const BbFramegen::Decision& decision) {
+void Presenter::PresentWithNativeFg(Frame* frame, const BbFramegen::Decision& decision, u64 latency_id) {
     using Clock = std::chrono::steady_clock;
     const auto ms = [](Clock::time_point at) {
         return std::chrono::duration<double, std::milli>(at.time_since_epoch()).count();
@@ -1331,13 +1335,30 @@ void Presenter::PresentWithNativeFg(Frame* frame, const BbFramegen::Decision& de
     std::array<u32, 2> held{};
     u32 count = 0;
     const bool cycle = native_cycle;
-    Frame* const between = cycle && decision.count > 0 ? frame->generated : nullptr;
+    const u32 standing = swapchain.AtApp();
+    FrameLatency::Trace('A', latency_id, standing);
+    const bool drain = cycle && decision.count > 0 && frame->generated && native_drain.Skip(standing, NativeFg::Drain());
+    if (drain) {
+        std::printf("Native FG: %u pictures stand before the screen: one generated picture left out\n", standing);
+    }
+    Frame* const between = cycle && decision.count > 0 && !drain ? frame->generated : nullptr;
     for (Frame* const shown : {between, frame}) {
         if (shown && SubmitToSwapchain({.image = shown->image,
                                         .width = shown->width,
                                         .height = shown->height,
                                         .frame = shown})) {
             held[count++] = swapchain.CurrentIndex();
+            if (latency_id) {
+                const bool real = shown == frame;
+                FrameLatency::Trace('Q', latency_id, real, order_probe.Number());
+                if (!real) {
+                    FrameLatency::WatchTimeline(latency_id, FrameLatency::Stage::GenDone, instance.GetDevice(),
+                                                shown->ready_semaphore, shown->ready_tick);
+                }
+                FrameLatency::WatchTimeline(latency_id, real ? FrameLatency::Stage::RealReady : FrameLatency::Stage::GenReady,
+                                            instance.GetDevice(), present_scheduler.GetWorkSemaphore()->Handle(),
+                                            last_present_tick);
+            }
         }
     }
     if (swapchain.Generation() != buffer_set) {
@@ -1372,6 +1393,7 @@ void Presenter::PresentWithNativeFg(Frame* frame, const BbFramegen::Decision& de
         lsfg_last_hand_ms = ms(Clock::now());
         swapchain.SelectImage(held[k]);
         SendToApp(); // (it makes the buffers again when it must: the held rest is void then)
+        FrameLatency::Mark(latency_id, k + 1 < count ? FrameLatency::Stage::GenHanded : FrameLatency::Stage::RealHanded);
         if (swapchain.Generation() != buffer_set) {
             break;
         }
@@ -1457,7 +1479,17 @@ bool Presenter::PresentWithLsfg(Frame* frame, u64 latency_id, const BbFramegen::
 #endif
 
 
+// PORT-PAD3
+bool Presenter::Drawn(const Frame* frame) const {
+    if (!frame->ready_semaphore) {
+        return true;
+    }
+    const auto [result, value] = instance.GetDevice().getSemaphoreCounterValue(frame->ready_semaphore);
+    return result != vk::Result::eSuccess || value >= frame->ready_tick;
+}
+
 Frame* Presenter::GetRenderFrame(bool capped) {
+    const auto asked = std::chrono::steady_clock::now(); // PORT-PAD3
     // Wait for free presentation frames
     Frame* frame;
     {
@@ -1497,6 +1529,7 @@ Frame* Presenter::GetRenderFrame(bool capped) {
             continue;
         }
     }
+    BbInput::NoteBlocked((std::chrono::steady_clock::now() - asked).count()); // PORT-PAD3
 
     if (frame->width != expected_frame_width || frame->height != expected_frame_height ||
         frame->is_hdr != swapchain.GetHDR()) {

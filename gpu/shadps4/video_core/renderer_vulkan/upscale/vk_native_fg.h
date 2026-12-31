@@ -68,6 +68,8 @@ public:
     /// generated frame keeps it apart from what is behind it. Any thread.
     [[nodiscard]] static bool Figures() noexcept;
     [[nodiscard]] static u32 FramesCap() noexcept;
+    /// graphics.state native_fg_drain, BB_NATIVE_FG_DRAIN (BbFramegen::Drain).
+    [[nodiscard]] static int Drain() noexcept;
     /// The debug view that puts the generated frame in the real one's place too.
     [[nodiscard]] static bool WritesReal() noexcept;
 

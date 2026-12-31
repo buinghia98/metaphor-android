@@ -95,3 +95,19 @@ What does not apply with other settings is said on the page (`GraphicsRule.nativ
 picture, and with GSR 1 a preset below native at 1080p or more. With FSR 3.1, GSR 2, TAAU and TAA the words are drawn after the upscale
 and go into the layer there ("after the upscale" in the log); tried on a device: FSR 3.1 at 1080p and 900p; GSR 2, TAAU and TAA at 1080p. When Native FG is turned off in a running game, `graphics.state` also turns off the words' layer and the figures' motion;
 their work at the game's start stays until the next one.
+
+## Low latency (PORT-PAD3; `input_timing` in graphics.state, BB_INPUT_TIMING; 1 is the default, 0 is as before)
+Metaphor reads the pad right after it has handed a frame over; the frame made of it then stood in line in the game, for the
+chip, for the frame limit and before the screen. Three changes, the pictures' own rate stays:
+- **The read waits** (gpu/shim/bb_input_timing.h, called from src/runtime_pad.c): its place between two slots of the frame limit
+  moves later while everything in the line still waits for more than 5 ms, and back at once when it does not. Off in films (their
+  planes are written on their own beat, bb_film_order.h) and after a frame of 60 ms or more. 2 to 99: another reserve in ms;
+  100 + n: a fixed n ms after the slot, to measure.
+- **No pile before the screen** (`BbFramegen::Drain`, `native_fg_drain`, 2 with it on): after a late frame every picture stood one
+  refresh longer for good; one generated picture is left out then. When that does not help the tries become rare.
+- **The app's lead** (tools/android/present/bb_pace.h `bb_pace_done`, needs the APK): pictures that last two refreshes or longer and
+  are finished when they come (menus, Native FG off) are shown one refresh sooner.
+
+The price: a late frame of the game itself, hidden by the line before, is seen as one late picture. Measured numbers and how:
+the frame-by-frame log BB_LAT_LOG=<file> (with BB_LSFG_LATENCY=1), `order_test=16` for the pictures. Tests:
+tests/mt_framegen/run.sh, tests/test_pace.c.

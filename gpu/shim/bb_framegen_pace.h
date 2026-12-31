@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 namespace BbFramegen {
 
@@ -153,6 +154,43 @@ public:
 private:
     int run{};
     bool last{true}, keeping{true};
+};
+
+/// PORT-PAD3 Native FG: after a late frame every picture waits one refresh longer before the screen, and as many come as are
+/// shown, so it stays: 26 ms from finished to shown became 43 and 59. One generated picture left out ends that.
+class Drain {
+public:
+    static constexpr int Steady = 20, Rest = 40, RestMost = 1280;
+    /// Before each cycle: the pictures the app still has, and how many are none too many (0: never leave one out,
+    /// below: one now).
+    bool Skip(unsigned standing, int most) {
+        if (most < 0) {
+            return std::exchange(by_hand, most) != most;
+        }
+        by_hand = 0;
+        if (rest > 0) {
+            if (--rest == 0 && int(least) >= before) {
+                pause = std::min(pause * 2, RestMost); // it was no use
+                rest = pause;
+                before = 99;
+            }
+            least = rest == Rest / 2 ? standing : std::min(least, standing);
+            return false;
+        }
+        run = most > 0 && int(standing) > most ? run + 1 : 0;
+        if (run < Steady) {
+            return false;
+        }
+        before = int(standing);
+        run = 0;
+        rest = Rest;
+        least = standing;
+        return true;
+    }
+
+private:
+    int run{}, rest{}, pause{Rest}, before{99}, by_hand{};
+    unsigned least{};
 };
 
 /// While frames are generated and the real ones stay below their goal for SlowSeconds, the flow scale

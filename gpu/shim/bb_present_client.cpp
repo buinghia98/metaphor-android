@@ -170,6 +170,9 @@ bool Client::SetPace(double pictures) {
 }
 
 double Client::WantedPace(u32 per_frame) {
+    if (const int test = BbLive::pace_test.load(std::memory_order_relaxed); test >= 0) { // PORT-PAD3
+        return test;
+    }
     const char* on = std::getenv("BB_PACE");
     if (on && *on ? on[0] == '0' : title_is_bloodborne() != 0) {
         return 0;

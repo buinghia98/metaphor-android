@@ -1,3 +1,4 @@
+#include "video_core/renderer_vulkan/vk_frame_latency.h"
 #include "bbport_label_guard.h"
 #include "bbport_write_log.h"
 #include "bbport_game_menu.h"
@@ -477,6 +478,11 @@ u32 ConsumeGameOnlyScreenshotRequests() { return 0; }
 u32 ConsumeWithOverlaysScreenshotRequests() { return 0; }
 ScreenshotRequests ConsumeScreenshotRequests() { return {}; }
 } // namespace VideoCore
+
+// PORT-PAD3
+extern "C" void bbgpu_latency_pad(int what, uint32_t buttons, const uint8_t sticks[4]) {
+    Vulkan::FrameLatency::Trace(static_cast<char>(what), buttons, sticks[0] << 8 | sticks[1], sticks[2] << 8 | sticks[3]);
+}
 
 extern "C" int bbgpu_overlay_captures_input(void) {
     return BbOverlay::CapturesInput() ? 1 : 0;

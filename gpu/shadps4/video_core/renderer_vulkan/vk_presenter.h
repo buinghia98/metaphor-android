@@ -118,6 +118,8 @@ public:
     Frame* PrepareLastFrame();
     /// bbport: the frame generated for the frame PrepareFrame just returned (FSR 3.1 frame
     /// generation), to be presented half a frame before it; null when there is none.
+    /// PORT-PAD3: the chip is done with the frame.
+    bool Drawn(const Frame* frame) const;
     Frame* TakeGeneratedFrame() {
         Frame* frame = generated_frame;
         generated_frame = nullptr;
@@ -149,7 +151,7 @@ private:
     /// the frame as usual.
     bool PresentWithLsfg(Frame* frame, u64 latency_id, const BbFramegen::Decision& decision);
     /// PORT-PAD3 Native FG: as PresentWithLsfg, with the generated frame PrepareFrame made (Frame::generated).
-    void PresentWithNativeFg(Frame* frame, const BbFramegen::Decision& decision);
+    void PresentWithNativeFg(Frame* frame, const BbFramegen::Decision& decision, u64 latency_id);
     /// Follows NativeFg::Wanted(): Bloodframe goes and comes back with it.
     void PollNativeFg();
     /// The multiplier of what runs: 0 for none.
@@ -209,6 +211,7 @@ private:
     bool lsfg_paused = false; ///< bbport: frame generation paused while a movie plays (PollLsfgState)
     BbFramegen::Pacer lsfg_pacer;
     BbFramegen::Rhythm native_rhythm; ///< PORT-PAD3
+    BbFramegen::Drain native_drain; ///< PORT-PAD3
     bool native_cycle = true; ///< PORT-PAD3: real frames keep their place between generated ones
     BbFramegen::Guard lsfg_guard;
     bool lsfg_generating = false; ///< the last real frame had generated ones (frames_cap holds then)

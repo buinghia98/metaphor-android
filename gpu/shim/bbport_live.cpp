@@ -124,6 +124,13 @@ bool ApplyByHand(const std::string& key, const std::string& value) {
         film_order = value.empty() ? -1 : std::atoi(value.c_str());
     } else if (key == "film_shift") {
         film_shift = std::atoi(value.c_str()) % 100;
+    } else if (key == "input_timing") {
+        input_timing = value.empty() ? -1 : std::atoi(value.c_str());
+    } else if (key == "native_fg_drain") {
+        native_fg_drain = value.empty() ? -1 : std::atoi(value.c_str());
+    } else if (key == "pace_test") {
+        pace_test = value.empty() ? -1 : std::atoi(value.c_str());
+        revision.fetch_add(1, std::memory_order_release);
     } else if (key == "order_test") {
         order_test = value.empty() ? -1 : std::atoi(value.c_str());
     } else if (key == "native_fg_layer") {

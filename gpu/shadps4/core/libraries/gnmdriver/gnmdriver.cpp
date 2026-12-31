@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "bb_input_live.h"
 #include "gnm_error.h"
 #include "gnmdriver.h"
 
@@ -212,6 +213,7 @@ static void WaitGpuIdle() {
     const BbTimeline::Span waiting{BbTimeline::LockWaitBegin, BbTimeline::LockWaitEnd};
     const auto start = std::chrono::steady_clock::now();
     cv_lock.wait(lock, [] { return submission_lock == 0; });
+    BbInput::NoteWait((std::chrono::steady_clock::now() - start).count()); // PORT-PAD3
     BbStats::gnm_frame_waits.fetch_add(1, std::memory_order_relaxed);
     BbStats::gnm_frame_wait_ns.fetch_add(
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
@@ -2376,6 +2378,7 @@ static inline s32 PatchFlipRequest(u32* cmdbuf, u32 size, u32 vo_handle, u32 buf
     ASSERT_MSG(buf_idx != 0xffff'ffffu, "Invalid VO buffer index");
 
     Vulkan::FrameLatency::NoteGameSubmit(); // bbport: BB_LSFG_LATENCY
+    BbInput::NoteSubmit(); // PORT-PAD3
     const s32 flip_result = VideoOut::sceVideoOutSubmitEopFlip(vo_handle, buf_idx, flip_mode,
                                                                flip_arg, nullptr /*unk*/);
     if (flip_result != 0) {

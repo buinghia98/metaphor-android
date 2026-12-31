@@ -64,6 +64,8 @@ public:
     bool AcquireNextImage();
     /// Hands the current buffer to the app.
     bool Present();
+    /// PORT-PAD3: pictures the app has and has not given back: the one shown and those before their turn.
+    u32 AtApp();
     /// bbport: Lossless Scaling frame generation (vk_lsfg.h) holds several buffers at once: it
     /// acquires a buffer per frame of a cycle, renders into each and sends them one after the other.
     /// The "current" buffer is the one Image(), ImageView() and the semaphores below are about, and the
@@ -135,6 +137,7 @@ private:
     std::vector<Buffer> buffers;
     std::vector<vk::Semaphore> image_acquired;
     std::vector<vk::Semaphore> present_ready;
+    u32 at_app = 0; ///< PORT-PAD3
     std::deque<u32> free_queue; ///< buffers the game may render into, in release order
     u32 width = 0;
     u32 height = 0;

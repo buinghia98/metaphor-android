@@ -633,7 +633,7 @@ static void read_inject(void) {
     if (!checked) { path=getenv("BB_PAD_FILE"); checked=1; }
     if (!path || !*path) return;
     uint64_t now=now_us();
-    if (now-last_check<20000) return;
+    if (now-last_check<4000) return; /* (once a frame; the reads are no longer evenly apart, bb_input_timing.h) */
     last_check=now;
     struct stat st;
     FILE *f;
@@ -834,11 +834,24 @@ static ABI int32_t pad_close(int32_t handle) {
     if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
     opened=0; return 0;
 }
+/* PORT-PAD3 (weak: the tests have no renderer). */
+__attribute__((weak)) void bbgpu_before_pad_read(void);
+__attribute__((weak)) void bbgpu_latency_pad(int what, uint32_t buttons, const uint8_t sticks[4]);
+static void latency_note(const PadData *d) {
+    static uint32_t buttons; static uint8_t last[6];
+    if (!bbgpu_latency_pad) return;
+    const uint8_t sticks[6]={d->left_x,d->left_y,d->right_x,d->right_y,d->l2,d->r2};
+    const int changed=buttons!=d->buttons || memcmp(last,sticks,sizeof(last));
+    buttons=d->buttons; memcpy(last,sticks,sizeof(last));
+    bbgpu_latency_pad(changed ? 'I' : 'R',buttons,sticks);
+}
 static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
     if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
     if (!data) return ERR_INVALID_ARG;
+    if (bbgpu_before_pad_read) bbgpu_before_pad_read();
     pthread_mutex_lock(&lock);
     sample(data); ++reads;
+    latency_note(data);
     latch_count_reads();
     pthread_mutex_unlock(&lock);
     return 0;

@@ -24,6 +24,7 @@ constexpr u32 StageCount = static_cast<u32>(Stage::Count);
 constexpr const char* StageNames[StageCount] = {
     "game submit", "flip", "present start", "GPU done", "copy start", "copy done",
     "framegen done", "gen handed", "gen ready", "real handed", "real ready",
+    "prepared", "slot taken", "generated done",
 };
 
 s64 NowNs() {
@@ -95,6 +96,7 @@ State& Get() {
                     }
                     if (auto rec = s->records.find(it->id); rec != s->records.end()) {
                         rec->second.t[static_cast<u32>(it->stage)] = now;
+                        Trace('M', it->id, s64(it->stage), 0, now);
                         --rec->second.watches;
                     }
                     it = s->watches.erase(it);
@@ -179,6 +181,31 @@ bool Enabled() {
     return on;
 }
 
+bool Tracing() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_LAT_LOG");
+        return Enabled() && env && *env;
+    }();
+    return on;
+}
+
+void Trace(char kind, u64 a, s64 b, s64 c, s64 at_ns) {
+    if (!Tracing()) {
+        return;
+    }
+    static std::mutex mutex;
+    static std::FILE* const file = std::fopen(std::getenv("BB_LAT_LOG"), "w");
+    static u32 lines = 0;
+    if (file) {
+        std::scoped_lock lock{mutex};
+        std::fprintf(file, "%lld %c %llu %lld %lld\n", static_cast<long long>(at_ns ? at_ns : NowNs()), kind,
+                     static_cast<unsigned long long>(a), static_cast<long long>(b), static_cast<long long>(c));
+        if (++lines % 256 == 0) {
+            std::fflush(file);
+        }
+    }
+}
+
 void NoteGameSubmit() {
     if (Enabled()) {
         std::scoped_lock lock{submit_mutex};
@@ -207,6 +234,8 @@ u64 Begin() {
     Record& r = s.records[id];
     r.t[static_cast<u32>(Stage::Flip)] = NowNs();
     r.t[static_cast<u32>(Stage::GameSubmit)] = submitted;
+    Trace('M', id, s64(Stage::GameSubmit), 0, submitted);
+    Trace('M', id, s64(Stage::Flip), 0, r.t[static_cast<u32>(Stage::Flip)]);
     return id;
 }
 
@@ -218,6 +247,7 @@ void Mark(u64 id, Stage stage) {
     std::scoped_lock lock{s.mutex};
     if (auto it = s.records.find(id); it != s.records.end()) {
         it->second.t[static_cast<u32>(stage)] = NowNs();
+        Trace('M', id, s64(stage), 0, it->second.t[static_cast<u32>(stage)]);
     }
 }
 

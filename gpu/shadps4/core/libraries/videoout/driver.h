@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <atomic>
 #include <deque>
 #include <functional>
@@ -170,6 +171,8 @@ private:
         s64 flip_arg;
         s32 index;
         bool eop;
+        s64 blocked = 0; ///< PORT-PAD3: bb_input_live.h
+        std::chrono::steady_clock::time_point queued{};
 
         operator bool() const noexcept {
             return frame != nullptr;

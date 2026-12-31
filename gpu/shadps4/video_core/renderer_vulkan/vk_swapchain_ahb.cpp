@@ -324,6 +324,7 @@ void Swapchain::Destroy() {
     image_acquired.clear();
     present_ready.clear();
     free_queue.clear();
+    at_app = 0;
 }
 
 void Swapchain::PeerGone() const {
@@ -347,6 +348,22 @@ void Swapchain::HandleRelease(BbPresent::Release& release) {
     }
     buffer.release_fd = release.fence_fd;
     free_queue.push_back(release.index);
+    at_app -= at_app > 0;
+}
+
+u32 Swapchain::AtApp() {
+    BbPresent::Release release;
+    while (client.Connected()) {
+        const int got = client.WaitRelease(release, 0);
+        if (got < 0) {
+            PeerGone();
+        }
+        if (got == 0) {
+            break;
+        }
+        HandleRelease(release);
+    }
+    return at_app;
 }
 
 bool Swapchain::AcquireNextImage() {
@@ -460,6 +477,7 @@ bool Swapchain::Present() {
             PeerGone();
         }
         // The buffer is the app's until its release.
+        ++at_app;
     } else {
         // Nobody shows it: the sync file is dropped, the buffer is free at once.
         free_queue.push_back(image_index);
