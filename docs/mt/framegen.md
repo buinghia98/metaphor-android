@@ -86,7 +86,8 @@ the app. **A new switch of the engine:** one more `NAME:value` in the script's l
 
 **Without an upscaler** (and without TAA) the frame is watched (`BbOutput::Plan::watch`): the scene's end is found, its depth and the
 motion are taken after the game's SMAA, and nothing of the picture is changed. The words' layer then has the size the frame is drawn at.
-At every 16:9 output. Not tried on a device yet. The log says once "Scene: no
+At every 16:9 output. On a OnePlus Pad 3 (Grand Trad, limit 30, 60 s each) native 900p showed 60.0 pictures a second standing and 58.4
+turning, native 1080p 60.0 and 51.5, GSR 1 preset 2 60.0 and 60.0. The log says once "Scene: no
 upscaler, depth and motion for Native FG at 1920x1080, taken after SMAA"; every 5 s "Native FG: ... generated" and "World layer".
 
 What does not apply with other settings is said on the page (`GraphicsRule.nativeLimits`): the layer for bubbles and words needs no

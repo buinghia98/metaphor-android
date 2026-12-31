@@ -61,7 +61,8 @@ final class GraphicsRule {
                 return "Without Snapdragon GSR 1, speech bubbles and floating words stay in the scene: they are generated with it and may tear.";
             if ("native".equals(size) && !"0".equals(ini.get("screen_shape")))
                 return "Upscaling is off: with the Display native output on a screen that is not 16:9, Native FG then generates nothing. 1080p does.";
-            return "Upscaling is off: Native FG without an upscaler is new and has not been tried on a device yet. If no frames are generated, choose Snapdragon GSR 1 on the Graphics page.";
+            if (m.matches() && Integer.parseInt(m.group(2))<1080) return "";
+            return "Upscaling is off: the whole 1080p picture is drawn by the game. If it is not smooth while you turn, choose the 1600 x 900 output or Snapdragon GSR 1 on the Graphics page.";
         }
         if (m.matches() && Integer.parseInt(m.group(2))<1080)
             return "Below 1080p output with an upscaler, speech bubbles and floating words stay in the scene: they may tear while you turn.";
