@@ -84,6 +84,10 @@ public:
     /// `box`: what an interface draw covers of 1920x1080, when it is known.
     void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,
                 const BbUi2D::Box& box, LayerDraw layer = LayerDraw::Other, bool swapped = false);
+    /// A draw into a full-size half float picture, before its OnDraw: the last one is what the frame is made of.
+    void NotePicture(VideoCore::ImageId id, bool swapped) noexcept;
+    /// A compute pass of the game writes the picture at this guest address.
+    void NoteWrite(u64 address);
     /// Whether OnDraw has a use for an interface draw's box now.
     [[nodiscard]] bool WantsBox() const noexcept;
     /// `real`, the finished frame (General, sampled), into `to` (undefined content, transfer destination; left in

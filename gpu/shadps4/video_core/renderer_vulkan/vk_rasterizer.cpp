@@ -829,6 +829,21 @@ static bool TintHolds(const AmdGpu::Regs& regs, const Shader::Info* vs, const Sh
                                            Factor::SrcColor, Factor::OneMinusSrcColor});
 }
 
+/// A 2D draw that takes the picture it is drawn into, or another of its size and format (a copy): the scene would come
+/// into the layer with it, where the layers' check cannot see it.
+static bool TakesPicture(const AmdGpu::Regs& regs, const Shader::Info* ps) {
+    if (!ps) return false;
+    for (const auto& image : ps->images) {
+        const auto sharp = image.GetSharp(*ps);
+        if (sharp.Address() && (sharp.Address() == regs.color_buffers[0].Address() ||
+                                (u32(sharp.width) + 1 == 1920 && u32(sharp.height) + 1 == 1080 &&
+                                 sharp.GetDataFmt() == AmdGpu::DataFormat::Format16_16_16_16))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 instances, bool is_indexed,
                            u32 index_offset) {
     const auto& regs = Regs();
@@ -870,6 +885,10 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
     [](auto& upscaler) {
         if constexpr (requires { upscaler.WantMotion(true); }) upscaler.WantMotion(NativeFg::Wanted());
     }(*title_upscaler);
+    if (NativeFg::Wanted() && draw.width == 1920 && draw.height == 1080 &&
+        draw.color_format == u32(vk::Format::eR16G16B16A16Sfloat)) { // PORT-PAD3
+        native_fg->NotePicture(color, regs.color_buffers[0].Swizzle().r == AmdGpu::CompSwizzle::Blue);
+    }
     title_upscaler->OnDraw(draw, ps, color, depth);
     if (NativeFg::Wanted() && title_upscaler->SceneDone()) { // PORT-PAD3
         const bool flat = Draws2D(pipeline);
@@ -887,6 +906,7 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
         using Kind = NativeFg::LayerDraw;
         const auto* vs = &pipeline->GetStage(Shader::SwStage::Vertex);
         const Kind kind = !key.mrt_mask                                ? Kind::Nothing
+                          : flat && NativeFg::LayersLive() && TakesPicture(regs, ps) ? Kind::Other
                           : WithLayer(key)                               ? Kind::Fills
                           : !flat                                      ? Kind::Other
                           : TintHolds(regs, vs, ps)                    ? Kind::Tint
@@ -896,8 +916,9 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
                           regs.color_buffers[0].Swizzle().r == AmdGpu::CompSwizzle::Blue);
         if (native_fg->TakeUnknown()) {
             const auto& blend = regs.blend_control[0];
-            std::printf("Native FG: no layer holds the draw vs %08llx ps %08llx n %u 2D %d: write %x blend %u color %u %u %u "
+            std::printf("Native FG: %s the draw vs %08llx ps %08llx n %u 2D %d: write %x blend %u color %u %u %u "
                         "alpha %u %u %u separate %u rop %x\n",
+                        kind == Kind::Late ? "too late for a layer:" : "no layer holds",
                         (unsigned long long)draw.vs_hash, (unsigned long long)draw.ps_hash, elements, int(flat),
                         regs.color_target_mask.GetMask(0), u32(blend.enable), u32(blend.color_src_factor),
                         u32(blend.color_func), u32(blend.color_dst_factor), u32(blend.alpha_src_factor),
@@ -3516,6 +3537,11 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     };
     if (upscaler->Enabled()) {
         upscaler->OnDispatch(cs.pgm_hash);
+    }
+    if (native_fg && NativeFg::LayersLive()) { // PORT-PAD3
+        for (const auto& image : cs.images) {
+            if (image.is_written) native_fg->NoteWrite(u64(image.GetSharp(cs).Address()));
+        }
     }
     // BB_COPY_SKIP_SAME: the game's copy shader runs the copies that change something (checked by
     // bb:CopyFilter, vk_copy_filter.h); a call with none is left out, before anything is bound or

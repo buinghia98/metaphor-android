@@ -19,6 +19,7 @@
 
 #include "bbport_live.h"
 #include "shader_recompiler/runtime_info.h"
+#include "video_core/cache_storage.h"
 #include "video_core/host_shaders/nfg_atom_comp.h"
 #include "video_core/host_shaders/nfg_bare_comp.h"
 #include "video_core/host_shaders/nfg_compose_comp.h"
@@ -65,11 +66,16 @@ enum Layers : int { LayersOff = 0, LayersUsed = 1, LayersFilled = 2, LayersCompa
 constexpr u32 TintWidth = GameWidth / 4, TintHeight = GameHeight / 4;
 /// The layers stay ready this many frames after the last one with a scene.
 constexpr u64 LayerLinger = 8;
-/// Frames in a row whose layer does not hold, after which the interface is cut out of the frame as without layers, and
-/// frames without a fault until the layer is tried again.
-constexpr u32 LayerFaults = 8, LayerRest = 120;
+/// A frame whose layer does not hold counts four, one that does takes one back; at the limit (8 in a row, or every
+/// second, third or fourth one for some seconds) the interface is cut out of the frame as without layers.
+constexpr u32 FaultWeight = 4, FaultLimit = 32;
+/// Frames without a fault until the layer is tried again: twice as many each time, until it has held for LayerHolds.
+constexpr u32 LayerRest = 120, LayerRestMost = 3840, LayerHolds = 600;
+u32 Leak(u32 score, bool fault) {
+    return fault ? std::min(score + FaultWeight, FaultLimit) : score - std::min(score, 1u);
+}
 /// Share of pixels off by more than four codes that makes a frame's layer doubtful.
-constexpr double LayerDoubt = 0.01;
+constexpr double LayerDoubt = 0.001; // (at most 0.0001 was measured when all is right)
 
 int EnvInt(const char* name, int fallback) {
     const char* value = std::getenv(name);
@@ -79,6 +85,17 @@ int EnvInt(const char* name, int fallback) {
 int Choice(const std::atomic<int>& live, int started) {
     const int now = live.load(std::memory_order_relaxed);
     return now < 0 ? started : now;
+}
+
+/// Off without a cache of this build's own: its pipelines are not for the release's (BB_CACHE_TAG).
+int LayerLevel() {
+    static const int started = EnvInt("BB_NATIVE_FG_LAYER", 0);
+    static const bool apart = *Storage::DataBase::NameTag() != 0;
+    const int chosen = std::clamp(Choice(BbLive::native_fg_layer, started), 0, 4);
+    if (chosen == LayersOff || apart) return chosen;
+    static bool told = false;
+    if (!std::exchange(told, true)) std::printf("Native FG: no layer for the interface without BB_CACHE_TAG\n");
+    return LayersOff;
 }
 
 enum Why : u32 {
@@ -201,15 +218,20 @@ struct NativeFg::Impl {
         u32 fills = 0, tints = 0; ///< draws into the layer, tints under it
         bool swapped = false, unknown = false, late = false, tint_now = false, tell = false;
     } lay;
+    bool refused = false;          ///< a 2D draw came over the scene and no layer was begun with it
+    VideoCore::ImageId noted{};    ///< the last full-size half float picture drawn into
+    bool noted_swapped = false;
     int level = 0;
     bool building = false;
     u64 last_scene = 0, rest_until = 0;
-    u32 fault_run = 0, doubt_run = 0, unknown_told = 0;
-    u32 laid_frames = 0, laid_fills = 0, laid_tints = 0, rests = 0;
+    u32 faults = 0, doubts = 0, rest = LayerRest, held_run = 0, unknown_told = 0;
+    u64 changed = 0; ///< the frame the last rest began with: the layers' numbers of earlier ones are old
+    u32 laid_frames = 0, laid_fills = 0, laid_tints = 0, laid_empty = 0, laid_late = 0, laid_unknown = 0, rests = 0;
     u32 checked = 0;
     double off0_sum = 0.0, off1_sum = 0.0, off1_max = 0.0, off4_max = 0.0;
     u32 worst = 0;
     std::array<u8, StatSlices> stat_has{}; ///< 1 compose's numbers, 2 the layers'
+    std::array<u64, StatSlices> stat_frame{};
     u64 stat_of = 0;
     u32 stat_slice = 0;
 
@@ -239,7 +261,6 @@ struct NativeFg::Impl {
     const int rules_started = EnvInt("BB_NATIVE_FG_RULES", DefaultRules);
     const int view_started = EnvInt("BB_NATIVE_FG_VIEW", 0);
     const int interface_started = EnvInt("BB_NATIVE_FG_UI", 1);
-    const int layer_started = EnvInt("BB_NATIVE_FG_LAYER", 0);
     const bool log_order = EnvInt("BB_NATIVE_FG_LOG", 0) != 0;
     const bool timed = EnvInt("BB_NATIVE_FG_TIMES", 0) != 0;
 
@@ -652,13 +673,17 @@ struct NativeFg::Impl {
         }
         if (draw.ps_hash == CompositePixel || draw.ps_hash == SmaaBlendPixel) {
             lay = {}; // what was taken before is not the whole scene
+            refused = false;
             return;
         }
         Slot& s = Now();
         if (lay.begun != frame) {
-            if (!interface || s.scene_of != frame || !over.view) return;
+            if (!interface) return;
+            refused = true; // (until it has begun)
+            if (s.scene_of != frame || !over.view) return;
             Begin(color, swapped);
             if (lay.begun != frame) return;
+            refused = false;
         }
         if (color != picture) kind = LayerDraw::Other;
         if (kind == LayerDraw::Tint && lay.fills == 0) {
@@ -668,6 +693,7 @@ struct NativeFg::Impl {
             ++lay.fills;
         } else if (kind == LayerDraw::Late) {
             lay.late = true;
+            lay.tell = unknown_told < 40;
         } else {
             lay.unknown = true;
             lay.tell = unknown_told < 40;
@@ -700,6 +726,16 @@ struct NativeFg::Impl {
         });
     }
 
+    /// The frame is finished and no 2D draw came over its scene: the picture is all scene, the layers stay empty.
+    void BeginEmpty() {
+        if (lay.begun == frame || refused || Now().scene_of != frame || !over.view || !noted ||
+            texture_cache.GetImage(noted).info.pixel_format != vk::Format::eR16G16B16A16Sfloat) {
+            return;
+        }
+        Begin(noted, noted_swapped);
+        if (lay.begun == frame) ++laid_empty;
+    }
+
     [[nodiscard]] u32 Parts() const {
         return (lay.tints ? 1u : 0u) | (lay.fills ? 2u : 0u);
     }
@@ -711,17 +747,25 @@ struct NativeFg::Impl {
             ++laid_frames;
             laid_fills += lay.fills;
             laid_tints += lay.tints;
-            fault_run = lay.unknown ? fault_run + 1 : 0;
-            if (fault_run >= LayerFaults || doubt_run >= LayerFaults) {
-                std::printf("Native FG: the interface is cut out of the frame for now: %s\n",
-                            fault_run >= LayerFaults ? "draws that no layer holds" : "its layer did not give the real frame");
-                rest_until = frame + LayerRest;
-                fault_run = doubt_run = 0;
+            laid_late += lay.late;
+            laid_unknown += lay.unknown;
+            const bool fault = lay.unknown || lay.late;
+            faults = Leak(faults, fault);
+            held_run = fault ? 0 : held_run + 1;
+            if (held_run >= LayerHolds) rest = LayerRest;
+            if (faults >= FaultLimit || doubts >= FaultLimit) {
+                std::printf("Native FG: the interface is cut out of the frame for %u frames: %s\n", rest,
+                            faults >= FaultLimit ? "draws that no layer holds or that came too late for it"
+                                                 : "its layer did not give the real frame");
+                rest_until = frame + rest;
+                rest = std::min(2 * rest, LayerRestMost);
+                faults = doubts = held_run = 0;
+                changed = frame;
                 ++rests;
             }
         }
         lay = {};
-        level = std::clamp(Choice(BbLive::native_fg_layer, layer_started), 0, 4);
+        level = LayerLevel();
         building = level != LayersOff && ready && !failed && out_width == GameWidth && out_height == GameHeight &&
                    last_scene && frame - last_scene < LayerLinger && frame >= rest_until;
         if (building) EnsureLayers();
@@ -766,8 +810,19 @@ struct NativeFg::Impl {
                  &push, sizeof(push), x, y);
     }
 
+    void NoteWrite(u64 address) {
+        if (lay.begun == frame && !finished && picture && texture_cache.GetImage(picture).info.guest_address == address) {
+            if (!lay.unknown && unknown_told < 40) {
+                ++unknown_told;
+                std::printf("Native FG: no layer holds a compute pass into the picture\n");
+            }
+            lay.unknown = true;
+        }
+    }
+
     void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,
                 const BbUi2D::Box& box, LayerDraw kind, bool swapped) {
+        lay.tint_now = false; // (the last tint was not drawn)
         if (!after_scene || !color) return;
         if (finished) {
             // Something is drawn into the picture after the brightness pass read it: not this frame's any more.
@@ -776,6 +831,7 @@ struct NativeFg::Impl {
         }
         if (log_order && order_told < 3) NoteOrder(draw, color, interface, box);
         if (draw.ps_hash == BrightnessPixel) {
+            if (building) BeginEmpty();
             finished = true;
             return;
         }
@@ -783,7 +839,7 @@ struct NativeFg::Impl {
             Lay(draw, color, interface, kind, swapped);
             if (UsesLayers()) return;
         } else if (kind == LayerDraw::Other && frame < rest_until && color == picture) {
-            rest_until = frame + LayerRest;
+            rest_until = std::max(rest_until, frame + LayerRest);
         }
         if (Choice(BbLive::native_fg_ui, interface_started) == 0) return;
         if (!ready || out_width == 0) {
@@ -857,7 +913,8 @@ struct NativeFg::Impl {
         order.clear();
         NextLayers();
         ++frame;
-        finished = dirty = missed = false;
+        finished = dirty = missed = refused = false;
+        noted = {};
         flat_draws = 0;
         if (const int skip = BbLive::native_fg_skip.load(std::memory_order_relaxed); skip != skip_told) {
             skip_told = skip;
@@ -928,6 +985,7 @@ struct NativeFg::Impl {
             ReadStats();
             stat_slice = std::exchange(stat_next, (stat_next + 1) % StatSlices);
             stat_has[stat_slice] = 0;
+            stat_frame[stat_slice] = frame;
             std::memset(stats.words + stat_slice * StatWords, 0, StatWords * sizeof(u32));
             vmaFlushAllocation(instance.GetAllocator(), stats.allocation, stat_slice * StatWords * sizeof(u32),
                                StatWords * sizeof(u32));
@@ -1084,12 +1142,12 @@ struct NativeFg::Impl {
             std::printf("Native FG: display curve %.4f (was %.4f, off by %.2f of 255)\n", double(measured), double(curve),
                         curve_off);
             curve = measured;
-            doubt_run = 0;
+            doubts = 0;
         }
     }
 
     /// layers.comp's numbers.
-    void ReadLayerStats(const u32* st) {
+    void ReadLayerStats(const u32* st, u64 of) {
         if (!st[0]) return;
         const double all = st[0], off1 = st[2] / all, off4 = st[3] / all;
         ++checked;
@@ -1101,7 +1159,7 @@ struct NativeFg::Impl {
         cover_sum += st[5] / all;
         cover_max = std::max(cover_max, st[5] / all);
         ++cover_count;
-        doubt_run = off4 > LayerDoubt ? doubt_run + 1 : 0;
+        if (of > changed) doubts = Leak(doubts, off4 > LayerDoubt);
         if (st[9] > 200 && st[7] > 0) {
             curve_off = double(st[8]) / 4.0 / st[9];
             TakeCurve(float(double(st[6]) / double(st[7])));
@@ -1116,7 +1174,7 @@ struct NativeFg::Impl {
         vmaInvalidateAllocation(instance.GetAllocator(), stats.allocation, slice * StatWords * sizeof(u32),
                                 StatWords * sizeof(u32));
         const u32* st = stats.words + slice * StatWords;
-        if (stat_has[slice] & 2) ReadLayerStats(st + LayerStats);
+        if (stat_has[slice] & 2) ReadLayerStats(st + LayerStats, stat_frame[slice]);
         if (!(stat_has[slice] & 1)) {
             stat_tick[slice] = 0;
             return;
@@ -1160,6 +1218,8 @@ struct NativeFg::Impl {
                                 checked, 100.0 * off0_sum / checked, 100.0 * off1_sum / checked, 100.0 * off1_max,
                                 100.0 * off4_max, worst >> 22, worst >> 11 & 2047, worst & 2047);
                 }
+                if (laid_empty) std::printf("; %u without interface", laid_empty);
+                if (laid_unknown || laid_late) std::printf("; %u with an unknown draw, %u with a late one", laid_unknown, laid_late);
                 std::printf(rests ? "; %u times set aside\n" : "\n", rests);
             }
             if (times) {
@@ -1177,7 +1237,7 @@ struct NativeFg::Impl {
         cover_sum = cover_max = 0.0;
         cover_count = 0;
         words = grids = 0;
-        laid_frames = laid_fills = laid_tints = rests = checked = worst = 0;
+        laid_frames = laid_fills = laid_tints = laid_empty = laid_late = laid_unknown = rests = checked = worst = 0;
         off0_sum = off1_sum = off1_max = off4_max = 0.0;
     }
 };
@@ -1227,6 +1287,15 @@ bool NativeFg::WantsBox() const noexcept {
 void NativeFg::OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,
                       const BbUi2D::Box& box, LayerDraw layer, bool swapped) {
     if (Wanted() && feeding.load(std::memory_order_relaxed)) impl->OnDraw(draw, color, after_scene, interface, box, layer, swapped);
+}
+
+void NativeFg::NotePicture(VideoCore::ImageId id, bool swapped) noexcept {
+    impl->noted = id;
+    impl->noted_swapped = swapped;
+}
+
+void NativeFg::NoteWrite(u64 address) {
+    if (Wanted()) impl->NoteWrite(address);
 }
 
 bool NativeFg::LayersLive() noexcept {
