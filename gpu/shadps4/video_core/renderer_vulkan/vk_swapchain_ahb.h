@@ -50,6 +50,9 @@ public:
     /// buffers again: RESET and new BUFFERs, like a resize. Call between frames: every buffer
     /// acquired but not sent is void afterwards (Generation() changes).
     void SetFrameGeneration(u32 lsfg_multiplier);
+    /// PORT-PAD3 Native FG: how many pictures now come for each of the game's, the buffers staying as they are: the app
+    /// shows them at that pace. At the pace of two, single ones stood for one and three refreshes in turn.
+    void SetPicturesPerFrame(u32 pictures);
     /// The most buffers the swapchain may ever have in this run (what a pool sized per buffer needs).
     static u32 MaxImageCount();
 
@@ -121,6 +124,7 @@ private:
     void ImportAcquire(u32 index);
 
 private:
+    u32 pictures{0};        ///< PORT-PAD3: SetPicturesPerFrame's, else the multiplier
     u32 multiplier{0};      ///< frame generation's, as SetFrameGeneration was last told
     u32 live_revision{0};   ///< BbLive::revision as last passed on
     const Instance& instance;

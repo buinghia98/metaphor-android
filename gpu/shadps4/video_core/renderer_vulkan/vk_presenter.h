@@ -206,6 +206,7 @@ private:
     bool lsfg_paused = false; ///< bbport: frame generation paused while a movie plays (PollLsfgState)
     BbFramegen::Pacer lsfg_pacer;
     BbFramegen::Rhythm native_rhythm; ///< PORT-PAD3
+    bool native_cycle = true; ///< PORT-PAD3: real frames keep their place between generated ones
     BbFramegen::Guard lsfg_guard;
     bool lsfg_generating = false; ///< the last real frame had generated ones (frames_cap holds then)
     bool lsfg_movie = false;      ///< a movie streamed at the last real frame

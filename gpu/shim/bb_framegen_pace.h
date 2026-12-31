@@ -141,6 +141,11 @@ public:
         }
         return keeping;
     }
+    /// The pacer stopped the generation (a movie): there is nothing to wait for.
+    bool Stop() {
+        run = 0;
+        return last = keeping = false;
+    }
     void Reset() {
         *this = Rhythm{};
     }

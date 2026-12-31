@@ -858,6 +858,12 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
         if (flat && index_offset != ~0u && native_fg->WantsBox() &&
             !UiBounds(pipeline, is_indexed, index_offset, box)) {
             box = {};
+            // The field's tint is a grid whose vertices cannot be read here once the GPU has written them (after some
+            // area changes): known by its number, as in UiSqueeze.
+            if (ps && ps->images.empty() && BbUi2D::Gradient(true, elements)) {
+                box = {0.0f, 0.0f, 1920.0f, 1080.0f};
+                native_fg->NoteGrid();
+            }
         }
         native_fg->OnDraw(draw, color, true, flat, box);
     }

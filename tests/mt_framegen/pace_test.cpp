@@ -29,6 +29,8 @@ static void NativeRhythm() {
     CHECK(!r.Next(false)); // one good frame is not enough
     CHECK(!r.Next(true) && !r.Next(true) && r.Next(true));
     for (int i = 0; i < 100; ++i) CHECK(r.Next(i % 5 != 0)); // scattered refusals never stop it
+    CHECK(!r.Stop());
+    CHECK(!r.Next(true) && !r.Next(true) && r.Next(true));
 }
 
 static void Targets() {

@@ -56,6 +56,8 @@ public:
     void OnScene(const SceneInputs& in);
     /// A word in the scene drawn with vectors (ObjectMotion::WordsWanted): counted for the log.
     void NoteWord() noexcept;
+    /// A tint known by its number of indices alone: counted for the log.
+    void NoteGrid() noexcept;
     /// A draw whose targets are resolved. `after_scene`: the scene has ended; `interface`: a 2D draw.
     /// `box`: what an interface draw covers of 1920x1080, when it is known.
     void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,

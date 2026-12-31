@@ -61,6 +61,7 @@ u32 Swapchain::MaxImageCount() {
 Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& window_, u32 lsfg_multiplier)
     : instance{instance_}, window{window_} {
     image_count = BufferCount(lsfg_multiplier);
+    multiplier = pictures = lsfg_multiplier;
     const vk::PhysicalDeviceExternalSemaphoreInfo semaphore_info{
         .handleType = vk::ExternalSemaphoreHandleTypeFlagBits::eSyncFd,
     };
@@ -254,8 +255,18 @@ void Swapchain::CreateBuffer(u32 index) {
     SetObjectName(device, view, "AHB swapchain view {}", index);
 }
 
+void Swapchain::SetPicturesPerFrame(u32 now) {
+    if (now == pictures) {
+        return;
+    }
+    pictures = now;
+    if (client.Connected() && !client.SetPace(BbPresent::Client::WantedPace(pictures))) {
+        PeerGone();
+    }
+}
+
 void Swapchain::SetFrameGeneration(u32 lsfg_multiplier) {
-    multiplier = lsfg_multiplier;
+    multiplier = pictures = lsfg_multiplier;
     if (client.Connected() &&
         !client.SetFifo(BbPresent::Client::VsyncRequested() || lsfg_multiplier >= 2)) {
         PeerGone();
@@ -426,7 +437,7 @@ bool Swapchain::Present() {
     if (const u32 now = BbLive::revision.load(std::memory_order_acquire); now != live_revision) {
         live_revision = now;
         if (client.Connected() && (!client.SetFifo(BbPresent::Client::VsyncRequested() || multiplier >= 2) ||
-                                   !client.SetPace(BbPresent::Client::WantedPace(multiplier)))) {
+                                   !client.SetPace(BbPresent::Client::WantedPace(pictures)))) {
             PeerGone();
         }
     }

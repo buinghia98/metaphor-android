@@ -822,6 +822,14 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             lsfg_pacer.Stop();
         }
         NativeFg::Publish(decision.feed, decision.count > 0);
+        // Ten real frames in a row without a partner, or a pause by the pacer (a movie), and the app is asked for the
+        // pace of the real ones alone, till three in a row have one.
+        const bool cycle = decision.feed ? native_rhythm.Next(decision.count > 0 && frame->generated) : native_rhythm.Stop();
+        if (std::exchange(native_cycle, cycle) != cycle) {
+            std::printf("Native FG: the app shows %s\n", cycle ? "two pictures a frame" : "the real frames alone, evenly");
+            std::fflush(stdout);
+        }
+        swapchain.SetPicturesPerFrame(cycle ? 2 : 1);
         if (decision.feed) {
             PresentWithNativeFg(frame, decision);
             FrameLatency::Finish(latency_id, 2);
@@ -1102,8 +1110,8 @@ BbFramegen::Decision Presenter::PaceLsfg() {
     BbFramegen::Decision decision = lsfg_pacer.Next(now_ms, target, FrameGenMultiplier(), screen_hz, movie);
     // PORT-PAD3: two hand-overs of the measured period hold the game to that period (it waits for the frames): one slow
     // stretch would never end, and every cycle adds a little. The goal's spacing leaves a late game room to catch up.
-    if (native_fg_on && target > 0.0 && decision.count > 0) {
-        decision.spacing_ms = std::min(decision.spacing_ms, 1000.0 / target / (decision.count + 1));
+    if (native_fg_on && target > 0.0 && decision.feed) {
+        decision.spacing_ms = std::min(decision.spacing_ms, 1000.0 / target / 2.0);
     }
     if (const bool generating = decision.count > 0; generating != lsfg_generating) {
         lsfg_generating = generating;
@@ -1253,6 +1261,7 @@ void Presenter::PollNativeFg() {
     }
     native_fg_on = wanted;
     native_rhythm.Reset();
+    native_cycle = true;
     NativeFg::Publish(false, false);
     std::printf("Native FG: %s\n", wanted ? "on (x2; Bloodframe off)" : "off");
     ApplyLsfgState(BbLsfgState::State{lsfg_requested});
@@ -1266,8 +1275,8 @@ void Presenter::PresentWithNativeFg(Frame* frame, const BbFramegen::Decision& de
     const u32 buffer_set = swapchain.Generation();
     std::array<u32, 2> held{};
     u32 count = 0;
-    const bool cycle = decision.count > 0 && native_rhythm.Next(frame->generated != nullptr);
-    Frame* const between = cycle ? frame->generated : nullptr;
+    const bool cycle = native_cycle;
+    Frame* const between = cycle && decision.count > 0 ? frame->generated : nullptr;
     for (Frame* const shown : {between, frame}) {
         if (shown && SubmitToSwapchain({.image = shown->image,
                                         .width = shown->width,

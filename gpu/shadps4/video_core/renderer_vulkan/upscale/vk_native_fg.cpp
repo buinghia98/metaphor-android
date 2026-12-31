@@ -63,14 +63,17 @@ int Choice(const std::atomic<int>& live, int started) {
 }
 
 enum Why : u32 {
-    Made, Paused, NoScene, NoVectors, NoLast, Cut, Gap, NoPicture, PictureChanged, Covered, BadFormat, WhyCount
+    Made, Paused, NoScene, NoVectors, NoLast, Cut, Gap, NoPicture, PictureChanged, Covered, Unsure, BadFormat, WhyCount
 };
 constexpr std::array<const char*, WhyCount> WhyName{
     "generated", "paused by the pacer", "no scene", "no vectors", "no last frame", "cut", "gap",
-    "no picture without interface", "picture changed", "interface over the whole picture", "format"};
+    "no picture without interface", "picture changed", "interface over the whole picture", "interface not certain", "format"};
 /// PORT-PAD3: above this share the interface is a fade, a tint or a menu over everything: the generated frame would only
 /// repeat the real one. Known some frames late; the picture is still taken apart, to see when it ends.
 constexpr double CoveredShare = 0.75;
+/// The first interface draw could not be placed, so it may be a tint of the scene, and the interface's share is above this:
+/// torn pictures come of it. (With a message box the share is about 0.3, and its draws have places.)
+constexpr double UnsureShare = 0.27;
 /// The interface brightening a pixel by up to this (of 255) leaves it scene (compose.comp).
 /// native_fg_ui=2 and more: 0 and more instead, 2 is paint everywhere.
 constexpr int GlassCodes = 24;
@@ -168,6 +171,8 @@ struct NativeFg::Impl {
     u32 stat_next = 0;
     double cover_sum = 0.0, cover_max = 0.0, curve_off = 0.0;
     u32 cover_count = 0;
+    u32 grids = 0; ///< tints known by their number alone, since the last line in the log
+    bool unsure = false; ///< the draw the picture was taken before has no known place
     u32 words = 0; ///< words drawn with vectors since the last line in the log
 
     vk::UniqueQueryPool times;
@@ -603,6 +608,7 @@ struct NativeFg::Impl {
         if (skip >= 0 ? int(flat_draws++) < skip : tint) return;
         missed = true;
         if (s.scene_of != frame) return;
+        unsure = !box.Known();
         scheduler.EndRendering();
         OpenTimes();
         const Source from = ReadPicture(color);
@@ -685,6 +691,7 @@ struct NativeFg::Impl {
         if (c.cut) return Cut;
         if (gap) return Gap;
         if (apart && cover > CoveredShare) return Covered;
+        if (apart && unsure && cover > UnsureShare) return Unsure;
         if (!generating.load(std::memory_order_relaxed)) return Paused;
         Between(real, to);
         return Made;
@@ -852,6 +859,7 @@ struct NativeFg::Impl {
                             100.0 * cover_sum / cover_count, 100.0 * cover_max, double(curve), curve_off);
             }
             if (words) std::printf("; %u words drawn with vectors", words);
+            if (grids) std::printf("; %u tints known by their number", grids);
             std::printf("\n");
             if (times) {
                 const auto ms = [&](u32 m) { return time_count[m] ? time_sum[m] / time_count[m] : 0.0; };
@@ -866,7 +874,7 @@ struct NativeFg::Impl {
         time_count = {};
         cover_sum = cover_max = 0.0;
         cover_count = 0;
-        words = 0;
+        words = grids = 0;
     }
 };
 
@@ -898,6 +906,10 @@ NativeFg::~NativeFg() = default;
 
 void NativeFg::OnScene(const SceneInputs& in) {
     if (Wanted() && feeding.load(std::memory_order_relaxed)) impl->OnScene(in);
+}
+
+void NativeFg::NoteGrid() noexcept {
+    ++impl->grids;
 }
 
 void NativeFg::NoteWord() noexcept {
