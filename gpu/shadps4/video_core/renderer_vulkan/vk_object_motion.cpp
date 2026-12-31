@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <unistd.h>
 
 #include <vk_mem_alloc.h>
 #include <xxhash.h>
@@ -152,7 +153,19 @@ void ObjectMotion::OnFrameStart() {
         const char* env = std::getenv("BB_OBJECT_MOTION_PLACE");
         return !env || env[0] != '0';
     }();
-    by_place = wanted && BbLive::object_motion.load(std::memory_order_relaxed) != 2;
+    // (for a comparison in one session; looked for only when named)
+    static const char* const turn_file = std::getenv("BB_OBJECT_MOTION_TURN_FILE");
+    if (!turn_file) {
+        by_place = wanted;
+    } else if (frame % 8 == 0) {
+        const bool now = wanted && ::access(turn_file, F_OK) != 0;
+        if (now != by_place) {
+            std::printf("Object places: %s from here\n", now ? "used" : "not used");
+            places.stats = {};
+            turns = {};
+        }
+        by_place = now;
+    }
     object = 0;
     ++frame;
     if (frame % Motion::IndexRangeCache::Unused == 0) {
@@ -190,9 +203,9 @@ bool ObjectMotion::TitleMoves(const Motion::History::GateKey& key, const Motion:
     if (!world) {
         return skinned;
     }
-    // (both are kept up, so that the rule can be changed while the game runs, and for the report)
+    // (the other rule only for the report)
     const bool by_turn =
-        !skinned && history.Moving(key, XXH3_64bits(world->data(), sizeof(*world)), anchor);
+        !skinned && (!by_place || report) && history.Moving(key, XXH3_64bits(world->data(), sizeof(*world)), anchor);
     const u64 from = report ? BbCpu::Cycles() : 0;
     const auto found = places.Find(key, *world);
     if (report) turns.cycles += BbCpu::Cycles() - from;

@@ -42,7 +42,7 @@ public:
     }
     /// PORT-PAD3, a title's draw, before its PrepareDraw: whether it moves by itself. `world`: its matrix local to world, null
     /// when that cannot be read; `skinned`: the chip wrote its vertices. By its place (motion_places.h), or by its turn
-    /// among its equals (as before; graphics.state object_motion=2, BB_OBJECT_MOTION_PLACE=0).
+    /// among its equals (as before: BB_OBJECT_MOTION_PLACE=0, or while the file BB_OBJECT_MOTION_TURN_FILE names is there).
     bool TitleMoves(const Motion::History::GateKey& key, const Motion::Places::World* world, bool skinned,
                     Motion::Anchor anchor);
     /// Index range and topology hash of an indexed draw, reused across frames.
