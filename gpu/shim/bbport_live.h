@@ -112,6 +112,10 @@ inline std::atomic<int> native_fg_layer{-1};
 inline std::atomic<int> native_fg_world{-1};
 /// Diagnosis of the shown pictures' order, bits (bb_order_probe.h). -1: BB_ORDER_TEST.
 inline std::atomic<int> order_test{-1};
+/// Pre-rendered films (bb_film_order.h), bits: 1 never an older picture after a newer one, 2 the game's frames moved off
+/// the film's beat; -1: both. film_shift: milliseconds, once, by hand.
+inline std::atomic<int> film_order{-1};
+inline std::atomic<int> film_shift{0};
 
 /// Measuring on the device without a restart (docs/mt/perf.md "The city"). 1: the mesh lists' report every 5 s, who
 /// writes GPU-written ranges, and one frame's passes and proxy copies named in the log. 0: off.

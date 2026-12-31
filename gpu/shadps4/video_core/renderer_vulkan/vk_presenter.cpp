@@ -21,6 +21,7 @@
 #include "video_core/renderer_vulkan/vk_frame_latency.h"
 #ifdef __ANDROID__
 #include "bb_framegen_scene.h"
+#include "bb_film_order.h"
 #endif
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "core/libraries/avplayer/avplayer.h"
@@ -607,9 +608,15 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // PORT-PAD3 Native FG: recorded after the real frame, which it is made from, in a submission of its own: the real
     // one does not wait for it. Not counted as a frame of the game.
     u64 last_tick = frame->ready_tick;
+    {
+        const u32 limit = EmulatorSettings.GetFrameLimit();
+        const auto seen = BbFilm::Next(BbStats::frame_number.load(std::memory_order_relaxed), limit ? int(1000000 / limit) : 0);
+        frame->stale = seen.stale;
+    }
     if (BbOrder::Logging()) {
-        BbOrder::Line("flip slot %u address %llx upscaled %d tick %llu", u32(frame->id), (unsigned long long)cpu_address,
-                      int(upscaled), (unsigned long long)frame->ready_tick);
+        BbOrder::Drain();
+        BbOrder::Line("flip slot %u address %llx upscaled %d tick %llu stale %d", u32(frame->id), (unsigned long long)cpu_address,
+                      int(upscaled), (unsigned long long)frame->ready_tick, int(frame->stale));
     }
     if (NativeFg* const native = rasterizer->GetNativeFg();
         native && NativeFg::Wanted() && !(lsfg_paused_shared.load() && (BbOrder::Test() & BbOrder::NoGenerate))) {
@@ -896,6 +903,19 @@ bool Presenter::SubmitToSwapchain(const PresentSource& given) {
             source.image = before[0].image;
         }
         before = {before[1], given};
+        // PORT-PAD3: never an older picture of a film after a newer one. The last frame's image is given back, but the
+        // pool goes round: it is not drawn into again for the two frames this may last.
+        if (source.frame->stale && BbFilm::On(BbFilm::Hold) && film_last.image && film_last.width == source.width &&
+            film_last.height == source.height && film_held_row < 2) {
+            source.image = film_last.image;
+            ++film_held_row;
+            if (const u32 n = ++film_held; n <= 5 || n % 100 == 0) {
+                std::printf("Film: an older picture was not shown (%u so far)\n", n);
+            }
+        } else {
+            film_last = given;
+            film_held_row = 0;
+        }
     }
     PresentTrace("acquire");
     if (!swapchain.AcquireNextImage()) {
@@ -1438,6 +1458,7 @@ Frame* Presenter::GetRenderFrame(bool capped) {
         // Take the frame from the queue
         frame = free_queue.front();
         free_queue.pop();
+        frame->stale = false; // PORT-PAD3
     }
 
     const vk::Device device = instance.GetDevice();

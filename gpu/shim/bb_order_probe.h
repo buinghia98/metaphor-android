@@ -55,4 +55,21 @@ __attribute__((format(printf, 1, 2))) inline void Line(const char* format, ...) 
     if (++lines % 64 == 0) std::fflush(file);
 }
 
+/// Kept in the write fault's path (no lock, no file) and written out by the next flip.
+inline std::atomic<std::uint32_t> kept{0};
+struct Kept {
+    double ms;
+    std::uint64_t address;
+};
+inline Kept keep[256];
+inline void Keep(std::uint64_t address) {
+    keep[kept.fetch_add(1) % 256] = {NowMs(), address};
+}
+inline void Drain() {
+    static std::uint32_t written = 0;
+    for (const std::uint32_t end = kept.load(); written != end; ++written) {
+        Line("written %llx at %.3f", (unsigned long long)keep[written % 256].address, keep[written % 256].ms);
+    }
+}
+
 } // namespace BbOrder

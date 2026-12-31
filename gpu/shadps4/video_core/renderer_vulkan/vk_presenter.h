@@ -49,6 +49,7 @@ struct Frame {
     u8 id{};
     u64 native_tick{};  ///< PORT-PAD3 Native FG: the draw scheduler's last work with this image
     Frame* generated{}; ///< PORT-PAD3 Native FG: the frame to show before this one, owned by it
+    bool stale{};       ///< PORT-PAD3: a film's frame with an older picture than the one before (bb_film_order.h)
     u64 latency_id{}; ///< bbport: BB_LSFG_LATENCY record of the game frame (vk_frame_latency.h), 0: none
 };
 
@@ -230,6 +231,8 @@ private:
     std::condition_variable free_cv;
     std::condition_variable_any frame_cv;
     std::vector<VAddr> vo_buffers_addr;
+    PresentSource film_last{}; ///< PORT-PAD3: the last frame shown that was not stale
+    u32 film_held = 0, film_held_row = 0;
     OrderProbe order_probe; ///< PORT-PAD3 diagnosis
     int order_test = 0;     ///< its bits as last followed
     u64 last_present_tick{}; ///< bbport: present_scheduler tick of the last SubmitToSwapchain
