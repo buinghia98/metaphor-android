@@ -16,7 +16,8 @@
 // PORT-PAD3 0x2000000 FIGURES (the mark in the lowest bit of the field's vector: it moves by itself). The depth test lets a still place take its colour from a leg that
 // stands on the same ground, or beside it: so a side is out too where a still place would sample something marked that is not clearly behind it. One side clear of marks,
 // the other within 3 texels of one (outline, enlargement): the clear one. A still place with both sides out takes the first unmarked place at its depth along its own
-// vector, 4 to 32 px on, else the unwarped blend. The soft band is not used inside a figure
+// vector, 4 to 32 px on, else the unwarped blend. The soft band is not used inside a figure;
+// a figure's place with both samples at less than half its nearness has a wrong vector: the unwarped blend
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 0, binding = 0) uniform sampler2D ia;                  // A (display, UNORM view of the sRGB bits, linear, clamp)
 layout(set = 0, binding = 1) uniform sampler2D ic;                  // C
@@ -229,6 +230,8 @@ void main() {
             if (beside(a, c, v, zt, D, K, ivec2(Rz) - 1, G)) bu = true;
             else G = texelFetch(ia, p, 0).rgb * (1.0 - pc.t) + texelFetch(ic, p, 0).rgb * pc.t;
         }
+        // (a figure's field that finds nothing of the figure on either side: a wrong vector, as of what fades in before the camera)
+        if (fig && !still && inA && inC && max(zsA, zsC) < 0.5 * zt) G = texelFetch(ia, p, 0).rgb * (1.0 - pc.t) + texelFetch(ic, p, 0).rgb * pc.t;
         if ((pc.flags & 0x20000u) != 0u) {
             float sB = textureLod(sw, (q + 0.5) / D, 0.0).r;
             if (sB > 0.0) { vec3 S0 = texelFetch(ia, p, 0).rgb * (1.0 - pc.t) + texelFetch(ic, p, 0).rgb * pc.t; G = G * (1.0 - sB) + S0 * sB; }
