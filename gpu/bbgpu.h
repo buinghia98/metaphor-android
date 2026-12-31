@@ -32,6 +32,8 @@ int bbgpu_text_input_poll(char *out_utf8, uint64_t size);
 int bbgpu_overlay_captures_input(void);
 /* PORT-PAD3: the read waits until just in time (gpu/shim/bb_input_timing.h). */
 void bbgpu_before_pad_read(void);
+/* PORT-PAD3: 1 while that is on. */
+int bbgpu_low_latency(void);
 /* PORT-PAD3: BB_LAT_LOG (vk_frame_latency.h). what: 'R' the game read the pad, 'I' with new content. */
 void bbgpu_latency_pad(int what, uint32_t buttons, const uint8_t sticks[4]);
 /* Window-thread snapshot: mouse velocity in pixels/second, SDL button bitmask.

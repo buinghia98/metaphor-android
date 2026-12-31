@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // PORT-PAD3: when the game may read the pad. Metaphor reads it right after it has handed a frame over, and what it makes of
-// it then stands in line: behind the frame before in the game itself, for the command thread, for the chip, for the frame
-// limit's slot, before the screen. That waiting is moved to before the read: the pictures come at the same moments and know
+// it then stands in line: behind the frame before in the game itself, for the command thread, for the chip (not measured here,
+// bb_input_live.h), for the frame limit's slot, before the screen. That waiting is moved to before the read: the pictures come at the same moments and know
 // newer input. Plain logic, tests/mt_framegen/input_timing_test.cpp (with a model of the game's threads).
 #pragma once
 #include <algorithm>
@@ -34,13 +34,14 @@ public:
     void Submitted() {
         pending.push_back(std::exchange(waited, 0.0));
         if (pending.size() > 8) pending.pop_front();
+        reads_due = std::min(reads_due + 1, 2);
     }
     /// A frame's first picture was finished so long before its turn (below 0: after it).
     void Ready(double before) {
         ready = std::min(ready, before);
     }
-    /// The frame limit took a frame of the game. `blocked`: what the command thread waited for the chip and for a free
-    /// frame; `slot_wait`: what the frame waited for its slot. `off`: reads are not to wait.
+    /// The frame limit took a frame of the game. `blocked`: what the command thread waited for a free frame;
+    /// `slot_wait`: what the frame waited for its slot. `off`: reads are not to wait.
     void Taken(double now, double blocked, double slot_wait, bool off) {
         double game = 0.0;
         if (!pending.empty()) {
@@ -86,8 +87,12 @@ public:
             if (phase > 2.0 * period) phase -= period;
         }
     }
-    /// How long this read is to wait. `fixed` >= 0: until so many ms after the last slot, by hand.
+    /// How long this read is to wait. `fixed` >= 0: until so many ms after the last slot, by hand. Once for each frame handed
+    /// over: another read of the same frame would wait for the next slot's turn, a whole frame more.
     double Before(double now, double fixed = -1.0) {
+        counts = reads_due > 0;
+        if (!counts) return 0.0;
+        --reads_due;
         natural = now - slot;
         double wait = 0.0;
         if (slot > 0.0 && natural < 2.5 * period) {
@@ -96,6 +101,7 @@ public:
             } else if (on) {
                 // The beat of the slots, one read to each: the last slot's or the next one's.
                 double at = slot + phase;
+                last = std::max(last, slot - 2.0 * period); // (none yet, or long ago)
                 while (at - period > last + 0.6 * period) at -= period;
                 while (at < last + 0.6 * period) at += period;
                 wait = at - now + std::exchange(extra, 0.0);
@@ -105,7 +111,7 @@ public:
     }
     /// The pad is read now.
     void Read(double now) {
-        last = now;
+        if (counts) last = now;
     }
     double Phase() const {
         return on ? phase : 0.0;
@@ -126,7 +132,8 @@ private:
     }
     double reserve{Margin};
     double waited{}, slot{}, last{}, phase{}, natural{}, extra{}, whole{}, period{1000.0 / 30.0}, ready{Unknown};
-    bool on{};
+    bool on{}, counts{};
+    int reads_due{};
     std::deque<double> pending;
     std::array<double, Look> recent{};
     std::size_t next{}, filled{};

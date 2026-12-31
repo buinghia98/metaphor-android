@@ -628,12 +628,14 @@ static void latch_count_reads(void) {
 }
 static int replay_armed;      /* 1 while a BB_PAD_REPLAY recording plays, 2 once it ended */
 static uint64_t replay_start; /* 0: (re)start at the next sample */
+__attribute__((weak)) int bbgpu_low_latency(void); /* (weak: the tests have no renderer) */
 static void read_inject(void) {
     static const char *path; static int checked; static uint64_t last_check; static struct timespec mtime;
     if (!checked) { path=getenv("BB_PAD_FILE"); checked=1; }
     if (!path || !*path) return;
     uint64_t now=now_us();
-    if (now-last_check<4000) return; /* (once a frame; the reads are no longer evenly apart, bb_input_timing.h) */
+    /* PORT-PAD3: with low latency once a frame, for the reads are not evenly apart then (gpu/shim/bb_input_timing.h). */
+    if (now-last_check<(bbgpu_low_latency && bbgpu_low_latency() ? 4000u : 20000u)) return;
     last_check=now;
     struct stat st;
     FILE *f;

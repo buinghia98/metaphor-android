@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // PORT-PAD3: bb_input_timing.h against a model of the game: one thread reads the pad and makes the next frame, a second one
 // hands it over, the command thread records it, the chip draws it, the frame limit takes it. Times as measured on the Pad 3.
+// What the command thread waits for the chip is in the model but not told to the controller, as in the game (bb_input_live.h).
 #include <cstdio>
 #include <random>
 #include <vector>
@@ -18,7 +19,8 @@ struct Result {
     int late;
 };
 
-Result Run(const Scene& s, bool on, double noise, int hitch_every, unsigned seed, double reserve = BbInput::Timing::Margin) {
+Result Run(const Scene& s, bool on, double noise, int hitch_every, unsigned seed, double reserve = BbInput::Timing::Margin,
+           int reads = 1, double apart = 0.0) {
     std::mt19937 random{seed};
     std::normal_distribution<double> normal{0.0, noise};
     BbInput::Timing timing;
@@ -28,21 +30,30 @@ Result Run(const Scene& s, bool on, double noise, int hitch_every, unsigned seed
     std::vector<double> read(n), made(n), over(n), recorded(n), drawn(n), taken(n);
     std::vector<double> game_wait(n), blocked(n), slot_wait(n);
     double next_slot = 0, sum = 0;
-    int counted = 0, told = 0, late = 0;
+    int counted = 0, told = 0, handed = 0, late = 0;
     const auto at = [](const std::vector<double>& v, int i) { return i < 0 ? 0.0 : v[i]; };
     for (int i = 0; i < n; ++i) {
         const double call = std::max(at(made, i - 1), at(over, i - 2)) + 0.1;
         // What happened up to this call.
-        while (told < i && taken[told] <= call) {
-            timing.Waited(game_wait[told]);
+        while (handed < i && (over[handed] <= call || (told < i && taken[told] <= call && told >= handed))) {
+            timing.Waited(game_wait[handed++]);
             timing.Submitted();
+        }
+        while (told < i && taken[told] <= call) {
             if (drawn[told] > taken[told]) timing.Ready(-1.0);
-            timing.Taken(taken[told], blocked[told], slot_wait[told], !on);
+            timing.Taken(taken[told], 0.0, slot_wait[told], !on);
             ++told;
         }
         read[i] = call + timing.Before(call);
         timing.Read(read[i]);
-        made[i] = read[i] + std::max(2.0, s.game + normal(random)) + (hitch_every && i % hitch_every == hitch_every - 1 ? 50.0 : 0.0);
+        double again = read[i];
+        for (int k = 1; k < reads; ++k) {
+            again += apart;
+            again += timing.Before(again);
+            timing.Read(again);
+        }
+        again -= (reads - 1) * apart; // (the time between the reads is part of the update)
+        made[i] = again + std::max(2.0, s.game + normal(random)) + (hitch_every && i % hitch_every == hitch_every - 1 ? 50.0 : 0.0);
         const double start = std::max(at(over, i - 1) + 0.05, made[i]);
         game_wait[i] = std::max(0.0, at(recorded, i - 1) - start);
         const double begin = start + game_wait[i];
@@ -77,12 +88,25 @@ int main() {
             for (const Scene& s : scenes) {
                 const Result off = Run(s, false, noise, hitch, 7), on = Run(s, true, noise, hitch, 7);
                 // The frames that stood in line hid a late one of the game (50 ms here); without them each is seen, once. That
-                // is the price of it, so the test says it: never more than one or two for each.
+                // is the price of it, so the test says it: never more than one or two for each, three where the chip has nothing to catch up with.
                 const int hitches = hitch ? 1200 / hitch : 0;
-                const bool ok = on.latency < off.latency - 8.0 && on.late <= off.late + hitches * 3 / 2 &&
+                const bool ok = on.latency < off.latency - 8.0 && on.late <= off.late + (s.chip + s.between > 33.3 ? hitches * 3 : hitches * 3 / 2) &&
                                 on.fps > off.fps * (hitch ? 0.985 : 0.999);
                 std::printf("%-20s noise %.1f hitch %2d: %.2f fps %.1f ms %d late -> %.2f fps %.1f ms %d late%s\n", s.name, noise,
                             hitch, off.fps, off.latency, off.late, on.fps, on.latency, on.late, ok ? "" : "  FAILED");
+                failed += !ok;
+            }
+        }
+    }
+    // More than one read a frame (not seen in Metaphor): only the first waits, no frame may be lost.
+    for (const double apart : {0.05, 6.0}) {
+        for (const int reads : {2, 5}) {
+            for (const Scene& s : scenes) {
+                const double gap = std::min(apart, s.game / reads);
+                const Result off = Run(s, false, 1.0, 0, 7, 5.0, reads, gap), on = Run(s, true, 1.0, 0, 7, 5.0, reads, gap);
+                const bool ok = on.fps > off.fps * 0.995 && on.latency < off.latency + 1.0;
+                std::printf("%d reads a frame, %.2f ms apart, %-20s %.2f fps %.1f ms -> %.2f fps %.1f ms%s\n", reads, gap, s.name, off.fps,
+                            off.latency, on.fps, on.latency, ok ? "" : "  FAILED");
                 failed += !ok;
             }
         }
@@ -107,6 +131,16 @@ int main() {
     std::printf("left out in 10 minutes: pile of 4 %d, no use %d, at the target %d, off %d\n", drained(4, true, 2), drained(3, false, 2),
                 drained(2, true, 2), drained(4, true, 0));
     failed += drained(4, true, 2) != 2 || drained(3, false, 2) > 20 || drained(2, true, 2) || drained(4, true, 0);
+    // After a time of useless tries and a calm one, a pile that can be helped is helped at once.
+    {
+        BbFramegen::Drain drain;
+        for (int i = 0; i < 18000; ++i) drain.Skip(3, 2);
+        for (int i = 0; i < 700; ++i) failed += drain.Skip(2, 2);
+        int waits = 0;
+        while (waits < 5000 && !drain.Skip(4, 2)) ++waits;
+        std::printf("after a calm time a pile stands for %d cycles\n", waits);
+        failed += waits > 60;
+    }
     if (failed) return 1;
     std::printf("input timing: passed\n");
 }

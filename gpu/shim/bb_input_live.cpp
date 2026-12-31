@@ -4,11 +4,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include "bb_framegen_scene.h"
 #include "bb_input_timing.h"
 #include "bbport_live.h"
+#include "bbport_title.h"
 #include "video_core/renderer_vulkan/vk_frame_latency.h"
 
 namespace BbInput {
@@ -19,11 +21,12 @@ Timing timing;
 double NowMs() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+/// Without a word on it: on for Metaphor, whose reads it is made for (one for each frame), off for every other title.
 /// 0 off, 1 on, 2 to 99 on with so many ms in reserve, 100 and more: so many ms less 100 after the frame before was taken (to measure).
 int Mode() {
     static const int started = [] {
         const char* env = std::getenv("BB_INPUT_TIMING");
-        return env && *env ? std::atoi(env) : 1;
+        return env && *env ? std::atoi(env) : std::string_view{runtime_title()->key} == "metaphor" ? 1 : 0;
     }();
     const int live = BbLive::input_timing.load(std::memory_order_relaxed);
     return live >= 0 ? live : started;
@@ -56,12 +59,10 @@ std::int64_t TakeBlocked() {
     return std::exchange(blocked, 0);
 }
 
-void NoteTaken(std::int64_t blocked_ns, std::int64_t slot_wait_ns, bool drawn) {
+void NoteTaken(std::int64_t blocked_ns, std::int64_t slot_wait_ns, bool drawn, bool film) {
     // A film's planes are written on its own beat: the game's work must keep its place against it (bb_film_order.h).
 #ifdef __ANDROID__
-    const bool film = BbFramegen::MoviePlaying();
-#else
-    const bool film = false;
+    film = film || BbFramegen::MoviePlaying(); // (that one only while frames are generated)
 #endif
     const int mode = Mode();
     double phase, whole;
@@ -93,4 +94,8 @@ void WaitForRead() {
 
 extern "C" void bbgpu_before_pad_read(void) {
     BbInput::WaitForRead();
+}
+
+extern "C" int bbgpu_low_latency(void) {
+    return BbInput::On() ? 1 : 0;
 }

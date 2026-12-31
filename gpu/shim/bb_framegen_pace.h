@@ -160,7 +160,7 @@ private:
 /// shown, so it stays: 26 ms from finished to shown became 43 and 59. One generated picture left out ends that.
 class Drain {
 public:
-    static constexpr int Steady = 20, Rest = 40, RestMost = 1280;
+    static constexpr int Steady = 20, Rest = 40, RestMost = 1280, Calm = 600;
     /// Before each cycle: the pictures the app still has, and how many are none too many (0: never leave one out,
     /// below: one now).
     bool Skip(unsigned standing, int most) {
@@ -168,6 +168,12 @@ public:
             return std::exchange(by_hand, most) != most;
         }
         by_hand = 0;
+        calm = most > 0 && int(standing) <= most ? calm + 1 : 0;
+        if (calm == Calm) { // what made the tries useless is over
+            pause = Rest;
+            rest = std::min(rest, 1);
+            before = 99;
+        }
         if (rest > 0) {
             if (--rest == 0 && int(least) >= before) {
                 pause = std::min(pause * 2, RestMost); // it was no use
@@ -189,7 +195,7 @@ public:
     }
 
 private:
-    int run{}, rest{}, pause{Rest}, before{99}, by_hand{};
+    int run{}, rest{}, pause{Rest}, before{99}, by_hand{}, calm{};
     unsigned least{};
 };
 

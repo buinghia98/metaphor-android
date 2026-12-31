@@ -654,7 +654,7 @@ void VideoOutDriver::Flip(const Request& req) {
     Vulkan::FrameLatency::Mark(req.frame->latency_id, Vulkan::FrameLatency::Stage::SlotTaken); // PORT-PAD3
     if (req.eop) {
         BbInput::NoteTaken(req.blocked, (std::chrono::steady_clock::now() - req.queued).count(),
-                           presenter->Drawn(req.generated ? req.generated : req.frame));
+                           presenter->Drawn(req.generated ? req.generated : req.frame), req.frame->film);
     }
     // bbport: frame generation: the generated frame goes first and the real one half a flip
     // interval later (the average of the last flips, so frames come at an even rate).
