@@ -11,6 +11,7 @@
 
 #include "video_core/bb_odd.h"
 #include "bbport_live.h"
+#include "bb_order_probe.h"
 #include "bbport_toggles.h"
 #include "bbport_free_check.h"
 #include "bbport_gc_budget.h"
@@ -1440,6 +1441,13 @@ void TextureCache::RefreshImage(Image& image) {
     }
     BbStats::image_upload_bytes.fetch_add(image.info.guest_size, std::memory_order_relaxed);
     NoteSource(image);
+    if (image.info.guest_size >= 200000 && BbOrder::Logging()) {
+        BbOrder::Line("upload %llx %ux%u f%u t%u size %u hash %016llx tick %llu flags %x", (unsigned long long)image.info.guest_address,
+                      image.info.size.width, image.info.size.height, u32(image.info.pixel_format), u32(image.info.tile_mode),
+                      u32(image.info.guest_size),
+                      (unsigned long long)XXH3_64bits(std::bit_cast<const u8*>(image.info.guest_address), image.info.guest_size),
+                      (unsigned long long)scheduler.CurrentTick(), u32(image.flags));
+    }
     boost::container::small_vector<vk::BufferImageCopy, 14> image_copies;
     for (u32 m = 0; m < num_mips; m++) {
         const u32 width = std::max(image.info.size.width >> m, 1u);

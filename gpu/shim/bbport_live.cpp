@@ -118,6 +118,8 @@ bool ApplyByHand(const std::string& key, const std::string& value) {
         native_fg_skip = value.empty() ? -1 : std::atoi(value.c_str());
     } else if (key == "native_fg_world") {
         native_fg_world = value.empty() ? -1 : std::atoi(value.c_str());
+    } else if (key == "order_test") {
+        order_test = value.empty() ? -1 : std::atoi(value.c_str());
     } else if (key == "native_fg_layer") {
         native_fg_layer = value.empty() ? -1 : std::atoi(value.c_str());
     } else if (key == "native_fg_view" || key == "native_fg_rules") {
