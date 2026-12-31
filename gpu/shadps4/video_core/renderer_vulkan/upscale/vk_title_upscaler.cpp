@@ -161,6 +161,7 @@ SceneResolution::Size TitleUpscaler::SmaaSize() const {
 }
 
 bool TitleUpscaler::SmaaFirst() const {
+    if (watching) return blend_known && !blend_unfit;
     return active && !taa && mode == BbSettings::UpscalerSgsr1 && blend_known && !blend_unfit &&
            SgsrSmaaPlace() == SmaaBefore && scene_targets.Reduced() && BbOutput::Shape() == 1.0f &&
            BbOutput::Drawn() == SceneResolution::Size{};
@@ -238,12 +239,14 @@ void TitleUpscaler::OnDraw(const Scene::Draw& draw, const Shader::Info* ps,
         if (color) color_id = color;
     }
     const bool sgsr = active && !taa && mode == BbSettings::UpscalerSgsr1; // PORT-PAD3
+    // (Watching for Native FG goes the same way: what it takes is the picture after SMAA.)
+    const bool after_smaa = watching || (sgsr && SgsrSmaaPlace() == SmaaBefore);
     const bool blend = draw.ps_hash == Scene::MetaphorScene::SmaaPixel[2];
     if (blend) blend_seen = true;
     // PORT-PAD3 SGSR 1: a spatial upscaler wants a picture that is already anti-aliased, and it sharpens the steps SMAA
     // looks for. So the tone mapping's output stays small until the SMAA blend pass has been drawn from it; the
     // picture taken is then that pass's target. (Only when the frame before had the pass.)
-    if (tone_output && sgsr && !blend_drawn && blend_known && !blend_unfit && SgsrSmaaPlace() == SmaaBefore) {
+    if (tone_output && after_smaa && !blend_drawn && blend_known && !blend_unfit) {
         if (!blend) return;
         if (AfterTone(color)) {
             tone_output = color;
@@ -252,7 +255,7 @@ void TitleUpscaler::OnDraw(const Scene::Draw& draw, const Shader::Info* ps,
         }
         // A target that cannot be taken: the upscale here, before the blend, and from the next frame on before SMAA.
         blend_unfit = true;
-        std::printf("Scene: SGSR 1 cannot take the SMAA blend's target: SMAA runs after it\n");
+        std::printf("Scene: %s cannot take the SMAA blend's target: SMAA runs after it\n", sgsr ? "SGSR 1" : "Native FG");
     }
     // bbport AfterTone: the tone mapping has been drawn (at the render size); this is the draw after it.
     if (tone_output) {
@@ -260,7 +263,7 @@ void TitleUpscaler::OnDraw(const Scene::Draw& draw, const Shader::Info* ps,
         Run(nullptr, std::exchange(tone_output, {}));
         return;
     }
-    if (!active || done) {
+    if ((!active && !watching) || done) {
         // Detection goes on also while nothing is upscaled.
         if (ps) scene->IsSceneEnd(draw);
         return;
@@ -279,7 +282,7 @@ void TitleUpscaler::OnDraw(const Scene::Draw& draw, const Shader::Info* ps,
         }
         return;
     }
-    if (!taa && !sgsr && !snapshot_taken && BbSettings::Get().reactive && scene->IsBlendedScene(draw)) {
+    if (!taa && !sgsr && !watching && !snapshot_taken && BbSettings::Get().reactive && scene->IsBlendedScene(draw)) {
         Snapshot();
     }
     if (scene->Jitters(draw)) {
@@ -589,7 +592,7 @@ bool TitleUpscaler::AfterTone(VideoCore::ImageId output) {
     const int live = BbLive::scene_after_tone.load(std::memory_order_relaxed);
     // TAA always: at one size the tone mapped picture needs no mask.
     // (PORT-PAD3 SGSR 1 too: its thresholds are for display values.)
-    const bool always = taa || mode == BbSettings::UpscalerSgsr1;
+    const bool always = taa || watching || mode == BbSettings::UpscalerSgsr1;
     if ((!always && !(live < 0 ? started : live != 0)) || !output || !depth_id) {
         return false;
     }
@@ -608,7 +611,7 @@ void TitleUpscaler::Run(const Shader::Info* ps, VideoCore::ImageId tone) {
     // upscale's write back into the full-size scene colour, whatever becomes of it.
     SCOPE_EXIT {
         const auto drawn = BbOutput::Drawn();
-        if (drawn != SceneResolution::Size{}) {
+        if (!watching && drawn != SceneResolution::Size{}) { // (watching: the whole frame is drawn at it already)
             scene_targets.SetPhase(true);
             after_small = true;
         }
@@ -655,7 +658,18 @@ void TitleUpscaler::Run(const Shader::Info* ps, VideoCore::ImageId tone) {
     in.depth_format = depth_format;
     in.color_usage = color.usage_flags;
     in.depth_usage = depth.usage_flags;
-    if (reduced) {
+    if (watching) { // PORT-PAD3: the depth alone, the colour stays as the game left it
+        VideoCore::ImageViewInfo info;
+        info.format = depth_format;
+        if (reduced) {
+            in.depth = scene_targets.Read(depth_id, info).view;
+        } else {
+            runtime.Transit(&depth, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
+                            vk::AccessFlagBits2::eShaderRead);
+            runtime.FlushBarriers();
+            in.depth = View(depth_id, depth_format, vk::ImageAspectFlagBits::eDepth);
+        }
+    } else if (reduced) {
         VideoCore::ImageViewInfo info;
         info.format = color_format;
         const auto c = scene_targets.Read(scene_color, info);
@@ -679,7 +693,8 @@ void TitleUpscaler::Run(const Shader::Info* ps, VideoCore::ImageId tone) {
         in.depth = View(depth_id, depth_format, vk::ImageAspectFlagBits::eDepth);
     }
     const auto& settings = BbSettings::Get();
-    in.mode = taa || mode == BbSettings::UpscalerTaa ? UpscaleCore::Mode::Taau
+    in.mode = watching ? UpscaleCore::Mode::MotionOnly // PORT-PAD3
+              : taa || mode == BbSettings::UpscalerTaa ? UpscaleCore::Mode::Taau
               : mode == BbSettings::UpscalerGsr2 ? UpscaleCore::Mode::Gsr2
               : mode == BbSettings::UpscalerSgsr1 ? UpscaleCore::Mode::MotionOnly
                                                  : UpscaleCore::Mode::Fsr3;
@@ -748,6 +763,17 @@ void TitleUpscaler::Run(const Shader::Info* ps, VideoCore::ImageId tone) {
                             .cut = in.reset});
     }
 
+    if (watching) { // PORT-PAD3: nothing is written
+        static u32 told_size = 0;
+        const u32 what = w << 14 | h << 2 | u32(took_blend);
+        if (std::exchange(told_size, what) != what) {
+            std::printf("Scene: no upscaler, depth and motion for Native FG at %ux%u, taken %s SMAA\n", w, h,
+                        took_blend ? "after" : "before");
+        }
+        reset = false;
+        dispatched = true;
+        return;
+    }
     if (sgsr) { // PORT-PAD3: out.motion, motion_view and distance are there when WantMotion() asked
         if (reduced && !keep_alpha) { // cannot be written: it resolves to the guest's size when read
             reset = true;
@@ -1085,16 +1111,18 @@ void TitleUpscaler::OnFrameStart() {
     const auto plan = BbOutput::FramePlan(mode != BbSettings::UpscalerOff,
                                           Effects::AaMode() == Effects::AaTaa && !taa_unfit,
                                           scene->Certain(), preset,
-                                          BbLive::scene_percent.load(std::memory_order_relaxed), drawn);
+                                          BbLive::scene_percent.load(std::memory_order_relaxed), drawn,
+                                          NativeFg::Wanted() && BbOutput::Shape() == 1.0f);
     const auto size = plan.size;
     scene_targets.SetPhase(false);
     after_small = false;
     if (scene_targets.SetSize(size, plan.after ? std::optional{drawn} : std::nullopt) || plan.active != active ||
-        plan.taa != taa || !dispatched) {
+        plan.taa != taa || plan.watch != watching || !dispatched) {
         reset = true;
     }
     active = plan.active;
     taa = plan.taa;
+    watching = plan.watch;
     Effects::taa_running.store(taa, std::memory_order_relaxed);
     // TAA chosen and no scene for it for some seconds: said once (SMAA stays meanwhile).
     const bool waiting = mode == BbSettings::UpscalerOff && Effects::AaMode() == Effects::AaTaa && !taa;

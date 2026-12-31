@@ -65,6 +65,10 @@ inline bool Reduce(bool scaling, bool whole, bool scene_started, std::uint32_t s
     return scaling && samples == 1 && (whole || scene_started);
 }
 
+/// PORT-PAD3 Native FG without an upscaler also below 1080p. Not until its picture before the tint has the drawn size
+/// (vk_native_fg.cpp EnsureLayers): it would find no picture to generate from.
+inline constexpr bool WatchBelow1080 = false;
+
 /// What a title's upscaler does with the next frame.
 struct Plan {
     bool active = false; ///< jitter, motion vectors, and a resolve at the scene's end
@@ -72,12 +76,15 @@ struct Plan {
     Vulkan::SceneResolution::Size size;  ///< the scene's
     bool after = false;  ///< what follows the scene has a proxy size of its own (`drawn`)
     bool whole = false;  ///< the whole frame is drawn at `size`, below 1080p
+    /// PORT-PAD3 Nothing of the picture is changed, but the scene's end is found and its depth and motion are taken, for
+    /// Native FG. Never together with `active`.
+    bool watch = false;
 };
 
 /// `upscaler`: one is chosen; `taa`: the Anti-aliasing row says TAA (it counts only without an upscaler); `certain`:
-/// the title's passes are recognised; `percent`: a render size by hand (0: the preset's).
+/// the title's passes are recognised; `percent`: a render size by hand (0: the preset's); `frames`: Native FG is on.
 inline Plan FramePlan(bool upscaler, bool taa, bool certain, int preset, int percent,
-                      Vulkan::SceneResolution::Size drawn) {
+                      Vulkan::SceneResolution::Size drawn, bool frames = false) {
     Plan p;
     p.taa = !upscaler && taa && certain;
     const bool upscale = upscaler && certain;
@@ -89,6 +96,7 @@ inline Plan FramePlan(bool upscaler, bool taa, bool certain, int preset, int per
     }
     p.after = upscale;
     p.whole = !upscale && drawn != Vulkan::SceneResolution::Size{};
+    p.watch = frames && !upscaler && !p.taa && certain && (WatchBelow1080 || !p.whole);
     return p;
 }
 

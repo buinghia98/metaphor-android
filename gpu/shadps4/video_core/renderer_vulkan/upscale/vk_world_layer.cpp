@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "bbport_live.h"
+#include "bbport_output.h"
 #include "video_core/cache_storage.h"
 #include "video_core/host_shaders/world_layer_comp.h"
 #include "video_core/renderer_vulkan/upscale/metaphor_scene.h"
@@ -75,7 +76,7 @@ void WorldLayer::Make(Target& target, vk::Format format, u32 samples, vk::ImageU
     target.image.Create(vk::ImageCreateInfo{
         .imageType = vk::ImageType::e2D,
         .format = format,
-        .extent = {Width, Height, 1},
+        .extent = {size.width, size.height, 1},
         .mipLevels = 1,
         .arrayLayers = 1,
         .samples = samples == 4 ? vk::SampleCountFlagBits::e4 : vk::SampleCountFlagBits::e1,
@@ -131,6 +132,12 @@ void WorldLayer::Ensure(vk::Format format, u32 samples) {
             .addressModeW = vk::SamplerAddressMode::eClampToEdge,
         }));
     }
+    if (made != size) {
+        if (layer.view) scheduler.Finish(); // another output: rare
+        for (Target* t : {&layer, &layer4, &depth_own, &depth4}) t->view.reset();
+        swapped.reset();
+        made = size;
+    }
     if (!layer.view) {
         Make(layer, LayerFormat, 1, Usage::eColorAttachment | Usage::eSampled | Usage::eTransferDst,
              vk::ImageAspectFlagBits::eColor);
@@ -141,7 +148,7 @@ void WorldLayer::Ensure(vk::Format format, u32 samples) {
             .components = {.r = vk::ComponentSwizzle::eB, .b = vk::ComponentSwizzle::eR},
             .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
         }));
-        std::printf("World layer: words and bubbles into a layer of %ux%u\n", Width, Height);
+        std::printf("World layer: words and bubbles into a layer of %ux%u\n", size.width, size.height);
     }
     if (samples == 4 && !layer4.view) {
         Make(layer4, LayerFormat, 4, Usage::eColorAttachment | Usage::eTransferSrc | Usage::eTransferDst,
@@ -173,7 +180,7 @@ void WorldLayer::Open(VideoCore::ImageId color, VideoCore::ImageId depth, u32 sa
         cmd.clearColorImage(to, vk::ImageLayout::eGeneral, vk::ClearColorValue{std::array{0.0f, 0.0f, 0.0f, 1.0f}},
                             vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
     });
-    scene_targets.EnlargeDepth(depth, vk::Image(samples == 4 ? depth4.image : depth_own.image), {Width, Height}, samples);
+    scene_targets.EnlargeDepth(depth, vk::Image(samples == 4 ? depth4.image : depth_own.image), {size.width, size.height}, samples);
     scheduler.Record([](vk::CommandBuffer cmd) { Barrier(cmd); });
     stage = Stage::Open;
     drawn_samples = samples;
@@ -191,8 +198,8 @@ void WorldLayer::Attach(RenderState& state) const {
     auto& depth = state.depth_stencil_attachment;
     depth.image_view = four ? *depth4.view : *depth_own.view;
     depth.image_layout = DepthLayout;
-    state.width = Width;
-    state.height = Height;
+    state.width = size.width;
+    state.height = size.height;
     state.num_layers = 1;
 }
 
@@ -218,11 +225,11 @@ void WorldLayer::Compose(VideoCore::ImageId id) {
         to = upscaler.StorageView(id);
     }
     const bool resolve = drawn_samples == 4;
-    scheduler.Record([this, to, w, h, resolve](vk::CommandBuffer cmd) {
+    scheduler.Record([this, to, w, h, resolve, size = size](vk::CommandBuffer cmd) {
         Barrier(cmd);
         if (resolve) {
             const vk::ImageSubresourceLayers whole{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
-            const vk::ImageResolve region{.srcSubresource = whole, .dstSubresource = whole, .extent = {Width, Height, 1}};
+            const vk::ImageResolve region{.srcSubresource = whole, .dstSubresource = whole, .extent = {size.width, size.height, 1}};
             cmd.resolveImage(vk::Image(layer4.image), vk::ImageLayout::eGeneral, vk::Image(layer.image),
                              vk::ImageLayout::eGeneral, region);
             Barrier(cmd);
@@ -237,7 +244,7 @@ void WorldLayer::Compose(VideoCore::ImageId id) {
             vk::WriteDescriptorSet{.dstBinding = 1, .descriptorCount = 1,
                                    .descriptorType = vk::DescriptorType::eStorageImage, .pImageInfo = &infos[1]},
         };
-        const std::array<u32, 3> push{w, h, u32(w < Width || h < Height)};
+        const std::array<u32, 3> push{w, h, u32(w < size.width || h < size.height)};
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline);
         cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *layout, 0, writes);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(push), push.data());
@@ -328,6 +335,7 @@ void WorldLayer::FrameStart() {
     if (choice > 0 && !tagged && !std::exchange(refused, true)) std::printf("World layer: none without BB_CACHE_TAG\n");
     const bool on = choice > 0 && tagged && !resting && upscaler.SmaaFirst() && (!NativeFg::Wanted() || NativeFg::TakesLayers());
     on_now = on;
+    if (on) size = BbOutput::Drawn(); // (with SGSR 1 only at the full one: SmaaFirst)
     live_samples.store(!on ? 0 : choice == 2 ? 4 : 1, std::memory_order_relaxed);
     upscaler.WordsApart(false);
     Report();

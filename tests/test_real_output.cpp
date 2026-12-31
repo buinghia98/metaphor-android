@@ -82,6 +82,17 @@ int main() {
             assert(up.active && !up.taa && up.after && !up.whole && up.size == ForPreset(3, drawn) && up.size == same.size);
         }
         assert((FramePlan(true, false, true, 0, 50, {1280, 720}).size == Size{640, 360}));
+        // Native FG without an upscaler: the scene is watched, and all else is as without it.
+        for (const Size drawn : {Size{}, Size{1600, 900}, Size{1280, 720}}) {
+            for (int bits = 0; bits < 8; ++bits) {
+                const bool upscaler = bits & 1, taa = bits & 2, certain = bits & 4;
+                const auto with = FramePlan(upscaler, taa, certain, 2, 0, drawn, true), without = FramePlan(upscaler, taa, certain, 2, 0, drawn);
+                assert(!without.watch && !(with.watch && with.active));
+                assert(with.watch == (!upscaler && !taa && certain && (BbOutput::WatchBelow1080 || drawn == Size{})));
+                assert(with.active == without.active && with.taa == without.taa && with.size == without.size &&
+                       with.after == without.after && with.whole == without.whole);
+            }
+        }
         // The row's two keys: `aa` wins when it names one, else smaa=0/1 of an older file.
         assert(Fx::ParseAa("off") == Fx::AaOff && Fx::ParseAa("smaa") == Fx::AaSmaa && Fx::ParseAa("taa") == Fx::AaTaa);
         assert(Fx::ParseAa("") == -1 && Fx::ParseAa("fxaa") == -1);

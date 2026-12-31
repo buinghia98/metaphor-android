@@ -6399,9 +6399,9 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     if (WithLayer(key)) { // PORT-PAD3
         native_fg->AttachLayer(state);
     } else if (IntoWorld(key)) {
-        world_layer->Attach(state);
-        target_scale = {1.0f, 1.0f};
-        push_data.scene_size = 0;
+        world_layer->Attach(state); // (of 1920x1080, or of the drawn size when nothing is upscaled)
+        target_scale = {float(state.width) / 1920.0f, float(state.height) / 1080.0f};
+        push_data.scene_size = state.width == 1920 ? 0 : SceneResolution::Pack({state.width, state.height});
     } else if (key.motion_vectors) {
         object_motion->Attach(state, state.width, state.height);
         if (native_fg && WordWithVectors(key)) native_fg->NoteWord(); // PORT-PAD3

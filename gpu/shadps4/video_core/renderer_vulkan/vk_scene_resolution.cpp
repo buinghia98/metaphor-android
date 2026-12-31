@@ -415,7 +415,9 @@ void SceneTargets::EnlargeDepth(VideoCore::ImageId id, vk::Image dst, vk::Extent
     scheduler.NoteForeignBind();
     scheduler.EndRendering();
     vk::Image src;
-    if (ProxyCurrent(original)) {
+    // A reduced depth of just the size wanted is copied as it is; any other goes by way of the game's own.
+    const auto* const held = original.scene_proxy && Reduced() ? Holder(original.image_uid, 0) : nullptr;
+    if (held && held->state.valid && dst_size.width == size.width && dst_size.height == size.height) {
         auto& e = Get(id);
         Transition(e, original.aspect_mask, layout, stage, access);
         src = vk::Image(e.image);

@@ -92,7 +92,8 @@ public:
     [[nodiscard]] bool SmaaReadsSmall() const;
     /// The display pass: a frame ends.
     void OnFrameStart();
-    /// PORT-PAD3, for vk_world_layer.h. This frame's picture is to be taken after the game's SMAA, by SGSR 1, to 1920x1080.
+    /// PORT-PAD3, for vk_world_layer.h. This frame's picture is to be taken after the game's SMAA: by SGSR 1, to 1920x1080, or
+    /// by Native FG without an upscaler, at the size the frame is drawn at.
     [[nodiscard]] bool SmaaFirst() const;
     /// And the tone mapping has been drawn, SMAA not yet.
     [[nodiscard]] bool WaitsForSmaa() const {
@@ -170,6 +171,7 @@ private:
     vk::UniquePipeline sgsr_pipeline;
     vk::UniqueSampler sgsr_sampler;
     bool upscaled_tone = false;       ///< what the history holds: after tone mapping, or before
+    bool watching = false;    ///< PORT-PAD3 no upscaler, but Native FG wants the scene's end, depth and motion (Plan::watch)
     bool whole_frame = false; ///< no upscaler at work, the output below 1080p
     bool after_small = false; ///< past the upscale, the output below 1080p
     bool taa = false;          ///< temporal anti-aliasing at the drawn size, no upscaler

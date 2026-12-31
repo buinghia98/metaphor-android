@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// PORT-PAD3 The words floating in Metaphor's world and its speech bubbles in a 1920x1080 layer of their own: neither the
-// upscaler (SGSR 1) nor Native FG sees them. Off unless graphics.state native_fg_world=1 or BB_NATIVE_FG_WORLD=1.
+// PORT-PAD3 The words floating in Metaphor's world and its speech bubbles in a layer of their own: neither the upscaler
+// (SGSR 1) nor Native FG sees them. It has 1920x1080 points, without an upscaler as many as the frame is drawn with. Off unless graphics.state native_fg_world=1 or BB_NATIVE_FG_WORLD=1.
 //
 // The game draws them last into the finished scene, after its colour table and before its SMAA, tested against the
 // scene's depth. Such a draw takes a pipeline that is blended as a layer is (PipelineCache::WorldDraw) and goes into the
@@ -15,6 +15,7 @@
 #include <array>
 #include <chrono>
 #include "common/types.h"
+#include "video_core/renderer_vulkan/scene_resolution.h"
 #include "video_core/renderer_vulkan/upscale/title_scene.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/texture_cache/image.h"
@@ -36,7 +37,6 @@ class WorldLayer {
 public:
     static constexpr u32 Kind = 3; ///< GraphicsPipelineKey motion_vectors of a draw into the layer
     static constexpr u64 ColorTable = 0x8c80d7d3; ///< the last pass over the scene before the words
-    static constexpr u32 Width = 1920, Height = 1080;
 
     /// The samples a pixel of the layer the next frames draw their words into (1 or 4); 0: into the scene, as the game
     /// does. Any thread.
@@ -92,6 +92,7 @@ private:
     Target layer, layer4, depth_own, depth4; ///< the layer; with four samples; their depths
     vk::UniqueImageView swapped;
     vk::Format depth_format{};
+    SceneResolution::Size size{}, made{}; ///< of this frame's layer; of the pictures there are
 
     Stage stage = Stage::Empty;
     u32 drawn_samples = 1;
