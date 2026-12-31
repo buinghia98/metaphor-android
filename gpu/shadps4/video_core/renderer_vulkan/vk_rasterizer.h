@@ -612,6 +612,10 @@ private:
     void UiLogDispatch(const Shader::Info& cs, u32 x, u32 y, u32 z);
     void TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 instances, bool is_indexed,
                    u32 index_offset);
+    /// PORT-PAD3: the word just drawn once more, half-way since the last frame, below it in the layer's target.
+    void DrawWordBetween(const GraphicsPipeline* pipeline, bool is_indexed, u32 elements, u32 instances, u32 first_vertex,
+                         u32 first_instance);
+    s32 world_row_height = 0, world_row = 0; ///< the lines of one picture in that target (0: no such draw), and which one
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
     UiPlacement ui_placement;                      ///< the same pass on an output of another aspect ratio

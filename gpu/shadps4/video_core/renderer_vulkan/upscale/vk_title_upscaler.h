@@ -99,6 +99,9 @@ public:
     [[nodiscard]] bool WaitsForSmaa() const {
         return SmaaFirst() && !done && tone_output && !blend_drawn;
     }
+    /// The other way: an upscaler with a history (or TAA) that has done its work before the words are drawn, as it had last
+    /// frame. They then go over its picture at the full size, and nothing of them is in what it keeps.
+    [[nodiscard]] bool WordsAfterwards() const;
     /// The words of the world are not in this frame's scene, nor their vectors.
     void WordsApart(bool apart) noexcept {
         words_apart = apart;
@@ -162,6 +165,7 @@ private:
     bool blend_drawn = false; ///< the SMAA blend pass is being drawn into tone_output
     bool blend_seen = false;  ///< this frame has had that pass after the scene's end
     bool blend_known = false; ///< and the last one
+    bool blend_late = false;  ///< the last one's came after the upscale
     bool blend_unfit = false; ///< that pass's target cannot be drawn reduced and written back
     bool words_apart = false; ///< vk_world_layer.h
     bool took_blend = false;  ///< the picture upscaled last was that pass's

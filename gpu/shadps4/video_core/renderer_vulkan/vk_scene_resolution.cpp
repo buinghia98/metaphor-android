@@ -297,7 +297,7 @@ void SceneTargets::Copy(Entry& e, VideoCore::Image& original, bool to_native, co
     copying = false;
 }
 void SceneTargets::Resample(vk::Image src, vk::Image dst, const VideoCore::Image& original,
-                            vk::Extent2D dst_size, bool with_stencil, u32 samples) {
+                            vk::Extent2D dst_size, bool with_stencil, u32 samples, u32 rows) {
     const auto device = instance.GetDevice();
     const auto format = original.backing->image.image_ci.format;
     const bool stencil = with_stencil && bool(original.aspect_mask & vk::ImageAspectFlagBits::eStencil);
@@ -337,7 +337,7 @@ void SceneTargets::Resample(vk::Image src, vk::Image dst, const VideoCore::Image
             stencil_attachment.clearValue.depthStencil = vk::ClearDepthStencilValue{0.f, 0};
         }
         cmd.beginRendering({
-            .renderArea = {{0, 0}, dst_size}, .layerCount = 1,
+            .renderArea = {{0, 0}, {dst_size.width, dst_size.height * rows}}, .layerCount = 1,
             .pDepthAttachment = &attachment,
             .pStencilAttachment = stencil ? &stencil_attachment : nullptr,
         });
@@ -371,6 +371,12 @@ void SceneTargets::Resample(vk::Image src, vk::Image dst, const VideoCore::Image
             }
         } else {
             cmd.draw(3, 1, 0, 0);
+            for (u32 row = 1; row < rows; ++row) { // PORT-PAD3
+                const s32 top = s32(row * dst_size.height);
+                cmd.setViewportWithCount(vk::Viewport{0.f, float(top), float(dst_size.width), float(dst_size.height), 0.f, 1.f});
+                cmd.setScissorWithCount(vk::Rect2D{{0, top}, dst_size});
+                cmd.draw(3, 1, 0, 0);
+            }
         }
         cmd.endRendering();
     });
@@ -406,7 +412,7 @@ void SceneTargets::CreateResampleResources() {
         .pushConstantRangeCount = 1, .pPushConstantRanges = &push,
     }));
 }
-void SceneTargets::EnlargeDepth(VideoCore::ImageId id, vk::Image dst, vk::Extent2D dst_size, u32 samples) { // PORT-PAD3
+void SceneTargets::EnlargeDepth(VideoCore::ImageId id, vk::Image dst, vk::Extent2D dst_size, u32 samples, u32 rows) { // PORT-PAD3
     auto& original = *lookup(id, 0);
     constexpr auto layout = vk::ImageLayout::eShaderReadOnlyOptimal;
     constexpr auto stage = vk::PipelineStageFlagBits2::eFragmentShader;
@@ -426,7 +432,7 @@ void SceneTargets::EnlargeDepth(VideoCore::ImageId id, vk::Image dst, vk::Extent
         runtime.FlushBarriers();
         src = original.GetImage();
     }
-    Resample(src, dst, original, dst_size, false, samples);
+    Resample(src, dst, original, dst_size, false, samples, rows);
 }
 vk::Pipeline SceneTargets::ResamplePipeline(vk::Format format, bool stencil, u32 samples) {
     const bool stencil_bits = stencil && !depth_stencil_frag;

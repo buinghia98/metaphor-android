@@ -10,6 +10,11 @@
 // The thread that chooses pipelines opens and shuts this stretch of the frame; the pipeline says what a draw is. Should
 // the stretch not end with SMAA, or a draw in it be of another kind, the layer goes into the small picture at once
 // (Flush), and what follows is drawn there by the game's own pipelines: no word is missing or there twice.
+//
+// For the generated frame each word is drawn once more, by the same pipeline, with the matrix of the place half-way since
+// the last real frame (world_between.h; native_fg_world_move). Both go into one target of twice the height, this frame's
+// above, so that no pass is cut; Compose makes two pictures of it. The half-way words are tested against this frame's
+// depth: where the scene hides one, the edge is the real frame's.
 #pragma once
 
 #include <array>
@@ -17,6 +22,7 @@
 #include "common/types.h"
 #include "video_core/renderer_vulkan/scene_resolution.h"
 #include "video_core/renderer_vulkan/upscale/title_scene.h"
+#include "video_core/renderer_vulkan/upscale/world_between.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/texture_cache/image.h"
 
@@ -55,12 +61,23 @@ public:
     void After(const Scene::Draw& draw, bool writes);
     /// The layer in place of the draw's targets.
     void Attach(RenderState& state) const;
+    /// The points of one picture in that target, and how many lie there one below the other (1 or 2).
+    [[nodiscard]] SceneResolution::Size Size() const noexcept {
+        return size;
+    }
+    [[nodiscard]] u32 Rows() const noexcept {
+        return rows;
+    }
+    /// With two: the first constant buffer of a word just drawn, for the same draw in the lower one. Its matrix is
+    /// written over; left as it is where the place is not known.
+    void Move(u64 vs_hash, u64 ps_hash, u32 elements, float* constants, u32 count);
 
     /// What Native FG has to know when it takes the picture without interface.
     struct ForGenerator {
         vk::ImageView layer;   ///< to be put over that picture; null: nothing
         vk::ImageView swapped; ///< the same with red and blue changed over
         bool apart = false;    ///< no word of this frame is in the scene
+        vk::ImageView between, between_swapped; ///< the layer half-way since the last frame; null: `layer` stands for it
     };
     [[nodiscard]] ForGenerator Taken() const noexcept;
 
@@ -70,11 +87,12 @@ private:
         VideoCore::UniqueImage image;
         vk::UniqueImageView view;
     };
-    void Make(Target& target, vk::Format format, u32 samples, vk::ImageUsageFlags usage, vk::ImageAspectFlags aspect);
+    void Make(Target& target, vk::Format format, u32 samples, u32 high, vk::ImageUsageFlags usage, vk::ImageAspectFlags aspect);
     void Ensure(vk::Format depth_format, u32 samples);
     void Open(VideoCore::ImageId color, VideoCore::ImageId depth, u32 samples);
     void Flush();
-    void Compose(VideoCore::ImageId id);
+    void Compose(VideoCore::ImageId id, bool for_generator);
+    [[nodiscard]] vk::UniqueImageView Swapped(const Target& target) const;
     void Report();
 
     const Instance& instance;
@@ -90,7 +108,14 @@ private:
     vk::UniquePipeline pipeline;
     vk::UniqueSampler linear;
     Target layer, layer4, depth_own, depth4; ///< the layer; with four samples; their depths
-    vk::UniqueImageView swapped;
+    Target between, tall; ///< the layer half-way; what both are drawn into with one sample (with four: layer4)
+    vk::UniqueImageView swapped, between_swapped;
+    u32 rows = 1, made_rows = 1;
+    WorldBetween places;
+    bool afterwards = false; ///< this frame's words come after the upscale (TitleUpscaler::WordsAfterwards)
+    u32 moved[3]{}, unknown_programs = 0; ///< by WorldBetween::How; since the last line in the log
+    float most_moved = 0.0f;
+    u64 frame_count = 0;
     vk::Format depth_format{};
     SceneResolution::Size size{}, made{}; ///< of this frame's layer; of the pictures there are
 

@@ -426,7 +426,7 @@ if [ "$native_fg" = 1 ]; then
     # name:value; without a value the library's own default stays.
     for native_pair in BB_NATIVE_FG:1 BB_NATIVE_FG_LAYER:1 BB_NATIVE_FG_WORLD:2 BB_NATIVE_FG_WORDS:1 BB_NATIVE_FG_FIGURE:1 \
         BB_SCENE_OBJECT_MOTION:1 BB_OBJECT_MOTION_MATCH:3 BB_NATIVE_FG_LOG:1 \
-        BB_NATIVE_FG_RULES: BB_NATIVE_FG_UI: BB_NATIVE_FG_FRAMES: BB_ARENA_READ: \
+        BB_NATIVE_FG_RULES: BB_NATIVE_FG_UI: BB_NATIVE_FG_FRAMES: BB_ARENA_READ: BB_NATIVE_FG_WORLD_MOVE: \
         ; do # (one more switch: one more NAME:value above)
         native_name=${native_pair%%:*}
         eval "native_value=\${$native_name:-}"

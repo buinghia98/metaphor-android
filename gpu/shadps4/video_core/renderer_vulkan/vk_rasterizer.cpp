@@ -938,6 +938,61 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
     if (world_layer) world_layer->After(draw, key.mrt_mask && key.write_masks[0]); // (Native FG has its picture)
 }
 
+void Rasterizer::DrawWordBetween(const GraphicsPipeline* pipeline, bool is_indexed, u32 elements, u32 instances,
+                                 u32 first_vertex, u32 first_instance) {
+    // BindBuffers has set a descriptor for each buffer of each stage, in this order.
+    const auto& vs = pipeline->GetStage(Shader::SwStage::Vertex);
+    u32 at = 0;
+    for (const auto* stage : pipeline->GetStages()) {
+        if (!stage) continue;
+        if (stage->sw_stage == Shader::SwStage::Vertex) break;
+        at += u32(stage->buffers.size());
+    }
+    alignas(16) std::array<u32, 256> words;
+    u32 size = 0;
+    if (at < buffer_infos.size() && !vs.buffers.empty() && !vs.buffers[0].IsSpecial() && !vs.buffers[0].is_written) {
+        if (const RingBinding* ring = num_ring_stages ? FindRingBinding(vs, 0) : nullptr) {
+            size = ring->size;
+            if (size >= 128 && size <= sizeof(words)) std::memcpy(words.data(), constant_ring->Data(ring->offset), size);
+        } else {
+            const auto sharp = vs.buffers[0].GetSharp(vs);
+            size = sharp.GetSize();
+            if (size >= 128 && size <= sizeof(words) && size % 4 == 0 &&
+                !ReadGuestWords(this, sharp.base_address, words.data(), size / 4)) {
+                size = 0;
+            }
+        }
+    }
+    const bool readable = size >= 128 && size <= sizeof(words) && size % 4 == 0;
+    const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    world_layer->Move(vs.pgm_hash, ps ? ps->pgm_hash : 0, Regs().num_indices,
+                      readable ? reinterpret_cast<float*>(words.data()) : nullptr, readable ? size / 4 : 0);
+    vk::DescriptorBufferInfo game{};
+    const auto offsets = push_data.buf_offsets;
+    if (readable) {
+        auto& stream = buffer_cache.GetStreamBuffer();
+        const u64 offset = stream.Copy(words.data(), size, std::max<u64>(instance.StorageMinAlignment(), instance.UniformMinAlignment()));
+        game = std::exchange(buffer_infos[at], vk::DescriptorBufferInfo{stream.Handle(), offset, size});
+        push_data.AddOffset(at, 0);
+    }
+    world_row = 1;
+    UpdateDynamicState(pipeline, is_indexed);
+    pipeline->BindResources(set_writes, push_data, {image_infos.data(), image_infos.size()},
+                            {buffer_infos.data(), buffer_infos.size()});
+    scheduler.Record([=, handle = pipeline->Handle()](vk::CommandBuffer cmdbuf) {
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
+        if (is_indexed) {
+            cmdbuf.drawIndexed(elements, instances, 0, s32(first_vertex), first_instance);
+        } else {
+            cmdbuf.draw(elements, instances, first_vertex, first_instance);
+        }
+    });
+    if (readable) {
+        buffer_infos[at] = game;
+        push_data.buf_offsets = offsets;
+    }
+}
+
 void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
     BB_SECTION(PrepareRenderState);
     // Prefetch render targets to handle overlaps with bound textures (e.g. mipgen)
@@ -2518,6 +2573,10 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     }
     if (soft_census) {
         soft_census->After();
+    }
+    if (world_row_height) { // PORT-PAD3
+        if (records) DrawWordBetween(pipeline, is_indexed, num_indices, num_instances, first_vertex, first_instance);
+        world_row_height = world_row = 0;
     }
     if (native_fg && native_fg->TakeTint() && records) { // PORT-PAD3: the same draw over black and over white, small
         const auto scale = target_scale;
@@ -5931,6 +5990,7 @@ std::optional<std::pair<SceneTargets::Target, vk::Extent2D>> Rasterizer::ShownPr
 }
 
 RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
+    world_row_height = world_row = 0; // PORT-PAD3
     BB_SECTION(BeginRendering);
     // bbport: RenderStateMemo (see BeginMemo).
     const bool memo_on = !BbToggle::Disabled(BbToggle::RenderStateMemo) && !FrameCapture::Active();
@@ -6400,8 +6460,11 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         native_fg->AttachLayer(state);
     } else if (IntoWorld(key)) {
         world_layer->Attach(state); // (of 1920x1080, or of the drawn size when nothing is upscaled)
-        target_scale = {float(state.width) / 1920.0f, float(state.height) / 1080.0f};
-        push_data.scene_size = state.width == 1920 ? 0 : SceneResolution::Pack({state.width, state.height});
+        const auto one = world_layer->Size();
+        target_scale = {float(one.width) / 1920.0f, float(one.height) / 1080.0f};
+        push_data.scene_size = one.width == 1920 ? 0 : SceneResolution::Pack(one);
+        world_row_height = world_layer->Rows() > 1 ? s32(one.height) : 0;
+        world_row = 0;
     } else if (key.motion_vectors) {
         object_motion->Attach(state, state.width, state.height);
         if (native_fg && WordWithVectors(key)) native_fg->NoteWord(); // PORT-PAD3
@@ -7647,6 +7710,17 @@ void Rasterizer::UpdateViewportScissorState() const {
         };
         viewports.push_back(empty_viewport);
         scissors.push_back(empty_scissor);
+    }
+
+    if (world_row_height) { // PORT-PAD3: one of the two pictures in the words' target, nothing of it in the other
+        const s32 top = world_row * world_row_height;
+        for (auto& viewport : viewports) viewport.y += float(top);
+        for (auto& scissor : scissors) {
+            const s32 from = std::clamp(scissor.offset.y, 0, world_row_height);
+            const s32 to = std::clamp(scissor.offset.y + s32(std::min<u32>(scissor.extent.height, 16384)), from, world_row_height);
+            scissor.offset.y = top + from;
+            scissor.extent.height = u32(to - from);
+        }
     }
 
     auto& dynamic_state = scheduler.GetDynamicState();

@@ -110,6 +110,9 @@ inline std::atomic<int> native_fg_layer{-1};
 /// Words floating in the world and speech bubbles in a 1080p layer of their own, outside SGSR 1 and Native FG
 /// (upscale/vk_world_layer.h). -1: BB_NATIVE_FG_WORLD (0). 0 off, 1 on, 2 with four samples a pixel.
 inline std::atomic<int> native_fg_world{-1};
+/// That layer in the generated frame: 1 drawn once more where it stands half-way (upscale/world_between.h), also after an
+/// upscaler with a history; 0 as in the real frame; 2 as 1, places in the log. -1: BB_NATIVE_FG_WORLD_MOVE (1).
+inline std::atomic<int> native_fg_world_move{-1};
 /// Diagnosis of the shown pictures' order, bits (bb_order_probe.h). -1: BB_ORDER_TEST.
 inline std::atomic<int> order_test{-1};
 /// Pre-rendered films (bb_film_order.h), bits: 1 never an older picture after a newer one, 2 the game's frames moved off

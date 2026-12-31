@@ -167,6 +167,10 @@ bool TitleUpscaler::SmaaFirst() const {
            BbOutput::Drawn() == SceneResolution::Size{};
 }
 
+bool TitleUpscaler::WordsAfterwards() const {
+    return active && (taa || mode != BbSettings::UpscalerSgsr1) && blend_known && blend_late && BbOutput::Shape() == 1.0f;
+}
+
 vk::ImageView TitleUpscaler::StorageView(VideoCore::ImageId id) {
     return View(id, texture_cache.GetImage(id).info.pixel_format, vk::ImageAspectFlagBits::eColor);
 }
@@ -242,7 +246,10 @@ void TitleUpscaler::OnDraw(const Scene::Draw& draw, const Shader::Info* ps,
     // (Watching for Native FG goes the same way: what it takes is the picture after SMAA.)
     const bool after_smaa = watching || (sgsr && SgsrSmaaPlace() == SmaaBefore);
     const bool blend = draw.ps_hash == Scene::MetaphorScene::SmaaPixel[2];
-    if (blend) blend_seen = true;
+    if (blend) {
+        blend_seen = true;
+        blend_late = done;
+    }
     // PORT-PAD3 SGSR 1: a spatial upscaler wants a picture that is already anti-aliased, and it sharpens the steps SMAA
     // looks for. So the tone mapping's output stays small until the SMAA blend pass has been drawn from it; the
     // picture taken is then that pass's target. (Only when the frame before had the pass.)

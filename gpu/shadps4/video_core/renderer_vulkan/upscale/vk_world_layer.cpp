@@ -42,6 +42,16 @@ int Choice() {
     return now < 0 ? started : now;
 }
 
+/// 0 the generated frame's words as in the real one, 1 half-way, 2 and their places in the log.
+int Moving() {
+    static const int started = [] {
+        const char* env = std::getenv("BB_NATIVE_FG_WORLD_MOVE");
+        return env && *env ? std::atoi(env) : 1;
+    }();
+    const int now = BbLive::native_fg_world_move.load(std::memory_order_relaxed);
+    return now < 0 ? started : now;
+}
+
 bool Smaa(u64 ps) {
     return std::ranges::find(Scene::MetaphorScene::SmaaPixel, ps) != Scene::MetaphorScene::SmaaPixel.end();
 }
@@ -69,14 +79,14 @@ WorldLayer::WorldLayer(const Instance& instance_, Scheduler& scheduler_, VideoCo
 
 WorldLayer::~WorldLayer() = default;
 
-void WorldLayer::Make(Target& target, vk::Format format, u32 samples, vk::ImageUsageFlags usage,
+void WorldLayer::Make(Target& target, vk::Format format, u32 samples, u32 high, vk::ImageUsageFlags usage,
                       vk::ImageAspectFlags aspect) {
     target.view.reset();
     target.image = VideoCore::UniqueImage(device, instance.GetAllocator());
     target.image.Create(vk::ImageCreateInfo{
         .imageType = vk::ImageType::e2D,
         .format = format,
-        .extent = {size.width, size.height, 1},
+        .extent = {size.width, size.height * high, 1},
         .mipLevels = 1,
         .arrayLayers = 1,
         .samples = samples == 4 ? vk::SampleCountFlagBits::e4 : vk::SampleCountFlagBits::e1,
@@ -99,6 +109,16 @@ void WorldLayer::Make(Target& target, vk::Format format, u32 samples, vk::ImageU
         .image = vk::Image(target.image),
         .subresourceRange = {aspect, 0, 1, 0, 1}};
     scheduler.CommandBuffer().pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &ready});
+}
+
+vk::UniqueImageView WorldLayer::Swapped(const Target& target) const {
+    return Check(device.createImageViewUnique({
+        .image = vk::Image(target.image),
+        .viewType = vk::ImageViewType::e2D,
+        .format = LayerFormat,
+        .components = {.r = vk::ComponentSwizzle::eB, .b = vk::ComponentSwizzle::eR},
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+    }));
 }
 
 void WorldLayer::Ensure(vk::Format format, u32 samples) {
@@ -132,27 +152,33 @@ void WorldLayer::Ensure(vk::Format format, u32 samples) {
             .addressModeW = vk::SamplerAddressMode::eClampToEdge,
         }));
     }
-    if (made != size) {
-        if (layer.view) scheduler.Finish(); // another output: rare
-        for (Target* t : {&layer, &layer4, &depth_own, &depth4}) t->view.reset();
+    if (made != size || made_rows != rows) {
+        if (layer.view) scheduler.Finish(); // another output, or the switch: rare
         swapped.reset();
+        between_swapped.reset();
+        for (Target* t : {&layer, &layer4, &depth_own, &depth4, &between, &tall}) {
+            t->view.reset();
+            t->image = VideoCore::UniqueImage(device, instance.GetAllocator());
+        }
         made = size;
+        made_rows = rows;
     }
+    constexpr auto Read = Usage::eSampled | Usage::eTransferDst, Drawn = Usage::eColorAttachment | Usage::eTransferSrc | Usage::eTransferDst;
     if (!layer.view) {
-        Make(layer, LayerFormat, 1, Usage::eColorAttachment | Usage::eSampled | Usage::eTransferDst,
-             vk::ImageAspectFlagBits::eColor);
-        swapped = Check(device.createImageViewUnique({
-            .image = vk::Image(layer.image),
-            .viewType = vk::ImageViewType::e2D,
-            .format = LayerFormat,
-            .components = {.r = vk::ComponentSwizzle::eB, .b = vk::ComponentSwizzle::eR},
-            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
-        }));
-        std::printf("World layer: words and bubbles into a layer of %ux%u\n", size.width, size.height);
+        Make(layer, LayerFormat, 1, 1, Usage::eColorAttachment | Read, vk::ImageAspectFlagBits::eColor);
+        swapped = Swapped(layer);
+        std::printf("World layer: words and bubbles into a layer of %ux%u%s\n", size.width, size.height,
+                    rows == 2 ? ", and into another half-way for the generated frame" : "");
+    }
+    if (rows == 2 && !between.view) {
+        Make(between, LayerFormat, 1, 1, Read, vk::ImageAspectFlagBits::eColor);
+        between_swapped = Swapped(between);
+    }
+    if (rows == 2 && samples != 4 && !tall.view) {
+        Make(tall, LayerFormat, 1, rows, Drawn, vk::ImageAspectFlagBits::eColor);
     }
     if (samples == 4 && !layer4.view) {
-        Make(layer4, LayerFormat, 4, Usage::eColorAttachment | Usage::eTransferSrc | Usage::eTransferDst,
-             vk::ImageAspectFlagBits::eColor);
+        Make(layer4, LayerFormat, 4, rows, Drawn, vk::ImageAspectFlagBits::eColor);
         std::printf("World layer: with four samples a pixel\n");
     }
     if (format != depth_format && (depth_own.view || depth4.view)) {
@@ -164,7 +190,7 @@ void WorldLayer::Ensure(vk::Format format, u32 samples) {
     if (Target& own = samples == 4 ? depth4 : depth_own; !own.view) {
         const bool stencil = format == vk::Format::eD32SfloatS8Uint || format == vk::Format::eD24UnormS8Uint ||
                              format == vk::Format::eD16UnormS8Uint;
-        Make(own, format, samples, Usage::eDepthStencilAttachment,
+        Make(own, format, samples, rows, Usage::eDepthStencilAttachment,
              stencil ? vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil
                      : vk::ImageAspectFlags{vk::ImageAspectFlagBits::eDepth});
     }
@@ -175,12 +201,12 @@ void WorldLayer::Open(VideoCore::ImageId color, VideoCore::ImageId depth, u32 sa
     GpuStages mark{scheduler};
     mark("world layer: emptied, its depth");
     Ensure(texture_cache.GetImage(depth).backing->image.image_ci.format, samples);
-    scheduler.Record([to = vk::Image(samples == 4 ? layer4.image : layer.image)](vk::CommandBuffer cmd) {
+    scheduler.Record([to = vk::Image(samples == 4 ? layer4.image : rows == 2 ? tall.image : layer.image)](vk::CommandBuffer cmd) {
         Barrier(cmd);
         cmd.clearColorImage(to, vk::ImageLayout::eGeneral, vk::ClearColorValue{std::array{0.0f, 0.0f, 0.0f, 1.0f}},
                             vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
     });
-    scene_targets.EnlargeDepth(depth, vk::Image(samples == 4 ? depth4.image : depth_own.image), {size.width, size.height}, samples);
+    scene_targets.EnlargeDepth(depth, vk::Image(samples == 4 ? depth4.image : depth_own.image), {size.width, size.height}, samples, rows);
     scheduler.Record([](vk::CommandBuffer cmd) { Barrier(cmd); });
     stage = Stage::Open;
     drawn_samples = samples;
@@ -192,19 +218,44 @@ void WorldLayer::Attach(RenderState& state) const {
     const bool four = drawn_samples == 4;
     auto& color = state.color_attachments[0];
     color = {};
-    color.image_view = four ? *layer4.view : *layer.view;
+    color.image_view = four ? *layer4.view : rows == 2 ? *tall.view : *layer.view;
     color.image_layout = vk::ImageLayout::eGeneral;
     state.num_color_attachments = 1;
     auto& depth = state.depth_stencil_attachment;
     depth.image_view = four ? *depth4.view : *depth_own.view;
     depth.image_layout = DepthLayout;
     state.width = size.width;
-    state.height = size.height;
+    state.height = size.height * rows;
     state.num_layers = 1;
 }
 
-/// The layer over a picture, at the size its newest content has.
-void WorldLayer::Compose(VideoCore::ImageId id) {
+void WorldLayer::Move(u64 vs_hash, u64 ps_hash, u32 elements, float* constants, u32 count) {
+    if (!constants || count < 32 || !WorldBetween::Knows(vs_hash)) {
+        ++moved[size_t(WorldBetween::How::Stays)];
+        if (unknown_programs++ < 8) {
+            std::printf("World layer: no half-way place for vs %08llx ps %08llx n %u: %s\n", (unsigned long long)vs_hash,
+                        (unsigned long long)ps_hash, elements, WorldBetween::Knows(vs_hash) ? "its constants cannot be read" : "its program is not known");
+        }
+        return;
+    }
+    WorldBetween::Mat world, clip;
+    std::copy_n(constants, 16, world.begin());
+    std::copy_n(constants + 16, 16, clip.begin());
+    const auto placed = places.Place(vs_hash, ps_hash, elements, world, clip);
+    std::copy_n(placed.clip.begin(), 16, constants + 16);
+    ++moved[size_t(placed.how)];
+    const auto x = [&](float v) { return (0.5f + 0.5f * v) * float(size.width); };
+    const auto y = [&](float v) { return (0.5f - 0.5f * v) * float(size.height); };
+    most_moved = std::max({most_moved, std::abs(x(placed.now[0]) - x(placed.before[0])), std::abs(y(placed.now[1]) - y(placed.before[1]))});
+    if (Moving() == 2) {
+        std::printf("World place: f %llu vs %08llx n %u how %u before %.2f %.2f between %.2f %.2f now %.2f %.2f\n",
+                    (unsigned long long)frame_count, (unsigned long long)vs_hash, elements, u32(placed.how), x(placed.before[0]),
+                    y(placed.before[1]), x(placed.between[0]), y(placed.between[1]), x(placed.now[0]), y(placed.now[1]));
+    }
+}
+
+/// The layer over a picture, at the size its newest content has. `for_generator`: and the one half-way made ready.
+void WorldLayer::Compose(VideoCore::ImageId id, bool for_generator) {
     scheduler.EndRendering();
     GpuStages mark{scheduler};
     mark("world layer: over the picture");
@@ -225,15 +276,23 @@ void WorldLayer::Compose(VideoCore::ImageId id) {
         to = upscaler.StorageView(id);
     }
     const bool resolve = drawn_samples == 4;
-    scheduler.Record([this, to, w, h, resolve, size = size](vk::CommandBuffer cmd) {
+    const u32 pictures = for_generator ? rows : 1;
+    scheduler.Record([this, to, w, h, resolve, pictures, both = rows == 2, size = size](vk::CommandBuffer cmd) {
         Barrier(cmd);
-        if (resolve) {
-            const vk::ImageSubresourceLayers whole{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
-            const vk::ImageResolve region{.srcSubresource = whole, .dstSubresource = whole, .extent = {size.width, size.height, 1}};
-            cmd.resolveImage(vk::Image(layer4.image), vk::ImageLayout::eGeneral, vk::Image(layer.image),
-                             vk::ImageLayout::eGeneral, region);
-            Barrier(cmd);
+        const vk::ImageSubresourceLayers whole{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+        for (u32 row = 0; row < pictures && (resolve || both); ++row) {
+            const vk::Offset3D from{0, s32(row * size.height), 0};
+            const vk::Extent3D extent{size.width, size.height, 1};
+            const vk::Image target{row ? between.image : layer.image};
+            if (resolve) {
+                cmd.resolveImage(vk::Image(layer4.image), vk::ImageLayout::eGeneral, target, vk::ImageLayout::eGeneral,
+                                 vk::ImageResolve{.srcSubresource = whole, .srcOffset = from, .dstSubresource = whole, .extent = extent});
+            } else {
+                cmd.copyImage(vk::Image(tall.image), vk::ImageLayout::eGeneral, target, vk::ImageLayout::eGeneral,
+                              vk::ImageCopy{.srcSubresource = whole, .srcOffset = from, .dstSubresource = whole, .extent = extent});
+            }
         }
+        if (resolve || both) Barrier(cmd);
         const std::array infos{
             vk::DescriptorImageInfo{*linear, *layer.view, vk::ImageLayout::eGeneral},
             vk::DescriptorImageInfo{{}, to, vk::ImageLayout::eGeneral},
@@ -254,7 +313,7 @@ void WorldLayer::Compose(VideoCore::ImageId id) {
 }
 
 void WorldLayer::Flush() {
-    Compose(scene);
+    Compose(scene, false);
     stage = Stage::Empty;
     ++flushed;
     ++in_scene;
@@ -269,7 +328,7 @@ void WorldLayer::Before(const Scene::Draw& draw, VideoCore::ImageId color, Video
     }
     const bool smaa = Smaa(draw.ps_hash);
     if (stage == Stage::Open) {
-        if (smaa && upscaler.WaitsForSmaa()) {
+        if (smaa && (upscaler.WaitsForSmaa() || (afterwards && upscaler.SceneDone()))) {
             stage = Stage::Waits;
         } else {
             Flush();
@@ -297,18 +356,22 @@ void WorldLayer::Before(const Scene::Draw& draw, VideoCore::ImageId color, Video
 
 void WorldLayer::After(const Scene::Draw& draw, bool writes) {
     if (stage != Stage::Waits || !picture || !writes || Smaa(draw.ps_hash)) return;
-    Compose(picture);
+    Compose(picture, true);
     stage = Stage::Empty;
     ++with;
 }
 
 WorldLayer::ForGenerator WorldLayer::Taken() const noexcept {
     const bool there = stage == Stage::Waits && picture;
-    return {there ? *layer.view : vk::ImageView{}, there ? *swapped : vk::ImageView{}, on_now && table && in_scene == 0};
+    const bool two = there && rows == 2;
+    return {there ? *layer.view : vk::ImageView{}, there ? *swapped : vk::ImageView{}, on_now && table && in_scene == 0,
+            two ? *between.view : vk::ImageView{}, two ? *between_swapped : vk::ImageView{}};
 }
 
 void WorldLayer::FrameStart() {
     ++frames;
+    ++frame_count;
+    places.NextFrame();
     lost += stage != Stage::Empty;
     if (on_now) {
         // Four for a frame that could not keep its words apart, one back for a good one: 8 in a row, or every second to
@@ -333,8 +396,11 @@ void WorldLayer::FrameStart() {
     // With frames generated, only when the generator can put the layer over them (native_fg_layer).
     static const bool tagged = *Storage::DataBase::NameTag() != 0; // (its pipelines are not for the release's cache)
     if (choice > 0 && !tagged && !std::exchange(refused, true)) std::printf("World layer: none without BB_CACHE_TAG\n");
-    const bool on = choice > 0 && tagged && !resting && upscaler.SmaaFirst() && (!NativeFg::Wanted() || NativeFg::TakesLayers());
+    const bool move = Moving() > 0 && NativeFg::Wanted();
+    afterwards = move && !upscaler.SmaaFirst() && upscaler.WordsAfterwards();
+    const bool on = choice > 0 && tagged && !resting && (upscaler.SmaaFirst() || afterwards) && (!NativeFg::Wanted() || NativeFg::TakesLayers());
     on_now = on;
+    rows = move ? 2 : 1;
     if (on) size = BbOutput::Drawn(); // (with SGSR 1 only at the full one: SmaaFirst)
     live_samples.store(!on ? 0 : choice == 2 ? 4 : 1, std::memory_order_relaxed);
     upscaler.WordsApart(false);
@@ -349,8 +415,14 @@ void WorldLayer::Report() {
         std::printf("World layer (%u): %u frames, %u with words, %u draws; %u draws left in the scene, %u times put into the small "
                     "picture, %u lost, %u frames without the colour table\n",
                     Live(), frames, with, draws, left, flushed, lost, no_table);
+        if (moved[0] || moved[1] || moved[2]) {
+            std::printf("World layer half-way%s: %u draws by their own last place, %u by the camera, %u not moved; farthest step %.1f pixels\n",
+                        afterwards ? " (after the upscale)" : "", moved[0], moved[1], moved[2], most_moved);
+        }
         std::fflush(stdout);
     }
+    std::ranges::fill(moved, 0u);
+    most_moved = 0.0f;
     frames = with = draws = left = flushed = lost = no_table = 0;
 }
 

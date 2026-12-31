@@ -71,6 +71,7 @@ At a start with it `run-metaphor.sh` also sets, unless something else says so:
 |---|---|---|
 | `BB_NATIVE_FG_LAYER` | 1 | the interface in a layer of its own |
 | `BB_NATIVE_FG_WORLD` | 2 | speech bubbles and floating words in theirs; 2: four samples a pixel, 1: one, 0: in the scene |
+| `BB_NATIVE_FG_WORLD_MOVE` | (1) | that layer in the generated frame: each word drawn once more half-way between its last place and this one; 0: where the real frame has it (it then steps at half the shown rate). Live by hand `native_fg_world_move`; 2 also writes the places into the log |
 | `BB_NATIVE_FG_WORDS` | 1 | with WORLD 0: words move by their own depth |
 | `BB_NATIVE_FG_FIGURE` | 1 | figures that move by themselves kept apart from what is behind them; live by hand `native_fg_figure` |
 | `BB_SCENE_OBJECT_MOTION`, `BB_OBJECT_MOTION_MATCH` | 1, 3 | the figures' own motion |
@@ -78,7 +79,7 @@ At a start with it `run-metaphor.sh` also sets, unless something else says so:
 | `BB_CACHE_TAG` | -nfg2 | shaders and pipelines apart from the cache used without it |
 
 Another value: a line `BB_NATIVE_FG_WORLD=1` in `Metaphor/native-fg.txt` of shared storage (first line a comment; these names, also
-`BB_NATIVE_FG`, `_RULES`, `_UI`, `_FRAMES` and `BB_ARENA_READ`; numbers only), read at each start with Native FG chosen; or an `export` in
+`BB_NATIVE_FG`, `_RULES`, `_UI`, `_FRAMES`, `_WORLD_MOVE` and `BB_ARENA_READ`; numbers only), read at each start with Native FG chosen; or an `export` in
 `bionic-local.sh`, which wins. The log says each value taken ("Native FG: NAME=value"). Live, by hand: `native_fg_layer`,
 `native_fg_world` in `graphics.state`: they stay while Native FG is on; `native_fg_world` and `object_motion` go when it is turned off in
 the app. **A new switch of the engine:** one more `NAME:value` in the script's list, its line here and in
