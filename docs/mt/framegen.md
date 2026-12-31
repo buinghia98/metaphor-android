@@ -72,9 +72,10 @@ At a start with it `run-metaphor.sh` also sets, unless something else says so:
 | `BB_NATIVE_FG_LAYER` | 1 | the interface in a layer of its own |
 | `BB_NATIVE_FG_WORLD` | 2 | speech bubbles and floating words in theirs; 2: four samples a pixel, 1: one, 0: in the scene |
 | `BB_NATIVE_FG_WORDS` | 1 | with WORLD 0: words move by their own depth |
+| `BB_NATIVE_FG_FIGURE` | 1 | figures that move by themselves kept apart from what is behind them; live by hand `native_fg_figure` |
 | `BB_SCENE_OBJECT_MOTION`, `BB_OBJECT_MOTION_MATCH` | 1, 3 | the figures' own motion |
 | `BB_NATIVE_FG_LOG` | 1 | what is drawn after the scene, three times in the log |
-| `BB_CACHE_TAG` | -nfg1 | shaders and pipelines apart from the cache used without it |
+| `BB_CACHE_TAG` | -nfg2 | shaders and pipelines apart from the cache used without it |
 
 Another value: a line `BB_NATIVE_FG_WORLD=1` in `Metaphor/native-fg.txt` of shared storage (first line a comment; these names, also
 `BB_NATIVE_FG`, `_RULES`, `_UI`, `_FRAMES` and `BB_ARENA_READ`; numbers only), read at each start with Native FG chosen; or an `export` in

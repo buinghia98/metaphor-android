@@ -88,13 +88,13 @@ out=$(env -i PATH=/usr/bin:/bin FXD_FILES="$files" BB_GAME_DIR="$work/game" BB_U
 cp tools/mt/app/metaphor.ini "$base/metaphor.ini"
 play() { env -i PATH=/usr/bin:/bin FXD_FILES="$files" BB_GAME_DIR="$work/game" BB_UPDATE_DIR="$work/update" BB_NATIVE_FG_FILE="$work/native-fg.txt" "$@" "$sh" "$work/run.sh" game 2>&1; }
 hasnt() { grep -qE -- "$1" <<<"$out" && { echo "$out"; echo "FAIL: '$1' is there"; exit 1; }; return 0; }
-out=$(play); hasnt '^BB_(NATIVE_FG(=|_[LWR])|CACHE_TAG|SCENE_OBJECT|OBJECT_MOTION|ARENA)'; grep -qx native_fg=0 "$base/graphics.state" || { echo "FAIL: native_fg in graphics.state"; exit 1; }
+out=$(play); hasnt '^BB_(NATIVE_FG(=|_(FIG|[LWR]))|CACHE_TAG|SCENE_OBJECT|OBJECT_MOTION|ARENA)'; grep -qx native_fg=0 "$base/graphics.state" || { echo "FAIL: native_fg in graphics.state"; exit 1; }
 sed 's/^lsfg_model=.*/lsfg_model=native/; s/^upscaler=.*/upscaler=sgsr1/; s/^preset=.*/preset=2/' tools/mt/app/metaphor.ini > "$base/metaphor.ini"
-out=$(play); hasnt '^BB_(NATIVE_FG(=|_[LWR])|CACHE_TAG|SCENE_OBJECT)'   # the model alone, frame generation off
+out=$(play); hasnt '^BB_(NATIVE_FG(=|_(FIG|[LWR]))|CACHE_TAG|SCENE_OBJECT)'   # the model alone, frame generation off
 sed -i.old 's/^lsfg_multiplier=.*/lsfg_multiplier=2/' "$base/metaphor.ini"
 out=$(play)
-for v in BB_UPSCALER=sgsr1 BB_UPSCALE_PRESET=2 BB_NATIVE_FG=1 BB_NATIVE_FG_LAYER=1 BB_NATIVE_FG_WORLD=2 BB_NATIVE_FG_WORDS=1 BB_SCENE_OBJECT_MOTION=1 \
-    BB_OBJECT_MOTION_MATCH=3 BB_CACHE_TAG=-nfg1; do grep -qx -- "$v" <<<"$out" || { echo "$out"; echo "FAIL: Native FG: no $v"; exit 1; }; done
+for v in BB_UPSCALER=sgsr1 BB_UPSCALE_PRESET=2 BB_NATIVE_FG=1 BB_NATIVE_FG_LAYER=1 BB_NATIVE_FG_WORLD=2 BB_NATIVE_FG_WORDS=1 BB_NATIVE_FG_FIGURE=1 BB_SCENE_OBJECT_MOTION=1 \
+    BB_OBJECT_MOTION_MATCH=3 BB_CACHE_TAG=-nfg2; do grep -qx -- "$v" <<<"$out" || { echo "$out"; echo "FAIL: Native FG: no $v"; exit 1; }; done
 hasnt '^BB_(NATIVE_FG_RULES|ARENA_READ|FRAME_GEN)='
 grep -qx native_fg=1 "$base/graphics.state" && grep -qx multiplier=0 "$base/lsfg.state" && grep -qx model=lsfg "$base/lsfg.state" || { echo "FAIL: Bloodframe beside Native FG"; exit 1; }
 # another value: a line of the text file (numbers only, known names only), then the environment, then bionic-local.sh

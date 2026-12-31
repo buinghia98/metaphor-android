@@ -424,7 +424,7 @@ if [ "$native_fg" = 1 ]; then
     native_text=
     [ -r "$native_file" ] && native_text=$(tr -d '\r' < "$native_file" 2>/dev/null || true)
     # name:value; without a value the library's own default stays.
-    for native_pair in BB_NATIVE_FG:1 BB_NATIVE_FG_LAYER:1 BB_NATIVE_FG_WORLD:2 BB_NATIVE_FG_WORDS:1 \
+    for native_pair in BB_NATIVE_FG:1 BB_NATIVE_FG_LAYER:1 BB_NATIVE_FG_WORLD:2 BB_NATIVE_FG_WORDS:1 BB_NATIVE_FG_FIGURE:1 \
         BB_SCENE_OBJECT_MOTION:1 BB_OBJECT_MOTION_MATCH:3 BB_NATIVE_FG_LOG:1 \
         BB_NATIVE_FG_RULES: BB_NATIVE_FG_UI: BB_NATIVE_FG_FRAMES: BB_ARENA_READ: \
         ; do # (one more switch: one more NAME:value above)
@@ -435,7 +435,7 @@ if [ "$native_fg" = 1 ]; then
         [ -z "$native_value" ] || { export "$native_name=$native_value"; echo "Native FG: $native_name=$native_value"; }
     done
     # Its pipelines are not for the cache used without it. Raise the number when their kinds or keys change.
-    export BB_CACHE_TAG=${BB_CACHE_TAG:--nfg1}
+    export BB_CACHE_TAG=${BB_CACHE_TAG:--nfg2}
 fi
 [ -f "$base/bionic-local.sh" ] && . "$base/bionic-local.sh"
 echo "TU_DEBUG=${TU_DEBUG-}"
