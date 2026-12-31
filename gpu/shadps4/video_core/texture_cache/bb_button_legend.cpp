@@ -561,12 +561,12 @@ const char* StateFile() {
     return path && *path ? path : nullptr;
 }
 
-std::atomic<bool>& ByPages() {
-    static std::atomic<bool> pages = [] {
+std::atomic<PromptRule>& Rule() {
+    static std::atomic<PromptRule> rule = [] {
         const char* env = std::getenv("BB_LEGEND_PAGES");
-        return env && env[0] == '1';
+        return env && env[0] == '1' ? PromptRule::Pages : PromptRule::Prints;
     }();
-    return pages;
+    return rule;
 }
 
 bool ReadState(Style& style) {
@@ -580,10 +580,13 @@ bool ReadState(Style& style) {
         static constexpr std::string_view words[] = {"playstation", "xbox", "nintendo"};
         if (word == words[size_t(s)]) {
             style = s;
-            static const bool start = ByPages().load(std::memory_order_relaxed);
+            static const PromptRule start = Rule().load(std::memory_order_relaxed);
             const size_t line = all.find('\n');
-            const bool pages = line != std::string_view::npos && all.substr(line + 1).starts_with("pages");
-            ByPages().store(start || pages, std::memory_order_relaxed);
+            const std::string_view second = line != std::string_view::npos ? all.substr(line + 1) : "";
+            Rule().store(second.starts_with("pages")   ? PromptRule::Pages
+                         : second.starts_with("bytes") ? PromptRule::Bytes
+                                                       : start,
+                         std::memory_order_relaxed);
             return true;
         }
     }
@@ -609,8 +612,8 @@ Style Current() {
     return Chosen().load(std::memory_order_relaxed);
 }
 
-bool PromptByPages() {
-    return ByPages().load(std::memory_order_relaxed);
+PromptRule CurrentPromptRule() {
+    return Rule().load(std::memory_order_relaxed);
 }
 
 bool Refresh() {

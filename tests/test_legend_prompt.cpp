@@ -179,18 +179,20 @@ static void Drawing() {
 static void Counting() {
     PromptTally tally;
     CHECK(!tally.Left());
-    tally.Note(0, PromptTally::Replaced), tally.Note(0, PromptTally::Beside), tally.Note(0, PromptTally::Colour);
+    tally.Note(0, PromptTally::Replaced), tally.Note(0, PromptTally::Over), tally.Note(0, PromptTally::Colour);
     CHECK(!tally.Left());
     tally.Note(PromptTally::PartOf(2103), PromptTally::Unread);
     CHECK(tally.Left() && tally.parts[1][PromptTally::Unread] == 1 && PromptTally::PartOf(1050) == 0);
 
     const char* path = std::getenv("BB_BUTTON_LEGEND_STATE_FILE");
     const auto write = [&](const char* text) { std::ofstream(path) << text; };
-    CHECK(Current() == Style::Xbox && !PromptByPages()); // as main wrote it
+    CHECK(Current() == Style::Xbox && CurrentPromptRule() == PromptRule::Prints); // as main wrote it
     write("xbox\npages\n");
-    CHECK(!Refresh() && PromptByPages() && Current() == Style::Xbox);
+    CHECK(!Refresh() && CurrentPromptRule() == PromptRule::Pages && Current() == Style::Xbox);
+    write("xbox\nbytes\n");
+    CHECK(!Refresh() && CurrentPromptRule() == PromptRule::Bytes);
     write("xbox\n");
-    CHECK(!Refresh() && !PromptByPages());
+    CHECK(!Refresh() && CurrentPromptRule() == PromptRule::Prints);
     write("playstation\n");
     CHECK(Refresh() && Current() == Style::PlayStation && !CurrentPrompt(Current()));
     std::remove(path);

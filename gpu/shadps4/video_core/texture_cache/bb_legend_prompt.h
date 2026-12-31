@@ -72,13 +72,18 @@ bool ChangePromptColour(const std::array<float, 3>& to, float* rgb);
 struct PromptTally {
     enum What : uint32_t {
         Replaced,
-        Beside,  ///< of these: the GPU wrote on one of the mesh's 4 KiB pages, not into the mesh
-        Unread,  ///< left: the memory is not mapped, or the GPU wrote into the mesh's bytes
+        Page,    ///< of these: marked as written by the GPU, a page of the mesh only
+        Near,    ///< of these: bytes less than 256 beside it
+        Over,    ///< of these: its own bytes (not seen; the prints would have to be right all the same)
+        Unread,  ///< left: the memory is not mapped, or refused by the rule compared with
         Other,   ///< left: other corners than the file's (or no stream with them)
         Colour,  ///< replaced, its colour not found
         Count
     };
     std::array<std::array<uint32_t, Count>, 2> parts{};
+    static constexpr What Worse(What a, What b) {
+        return a > b ? a : b;
+    }
     void Note(int part, What what) {
         ++parts[part][what];
     }

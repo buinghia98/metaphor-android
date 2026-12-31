@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/memory.h"
+#include "video_core/buffer_cache/bb_gpu_bytes.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_constant_ring.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
@@ -23,21 +24,29 @@ using BbLegend::PromptTally;
 namespace {
 PromptTally tally; // (the recording thread's)
 
-/// Rasterizer::ReadGuestWords refuses a whole 4 KiB page when the GPU wrote anywhere on it, so a small
-/// mesh beside a buffer the GPU writes is refused, and that part alone stays the game's for as long as its page is
-/// marked. What counts is whether these very bytes were written (`beside`: another place on their pages was).
+/// Guest memory as it is, with what is noted of GPU writes there (`marked`): a mark does not refuse it, for what is read
+/// is only used where it is the game's button to the byte (its prints), or its colour. A mark says little here: it
+/// stands for a whole 4 KiB page (Rasterizer::ReadGuestWords) or for bytes up to 256 away (GpuWroteBytes), and the
+/// game loads this small effect again and again, close to buffers the GPU writes. Refused, a part alone stayed the
+/// game's: seen on the tablet for both kinds of mark, never one over the mesh itself.
 bool ReadPromptWords(Core::MemoryManager& memory, VideoCore::BufferCache& buffer_cache, VAddr address, u32* out,
-                     u32 number, bool* beside = nullptr) {
+                     u32 number, PromptTally::What& marked) {
+    constexpr u64 Margin = BbGpuBytes::Margin;
     const u64 size = u64(number) * 4;
     if (!address || !memory.IsValidGpuMapping(address, 0) || memory.ClampRangeSize(address, size) != size) {
         return false;
     }
     if (buffer_cache.IsRegionGpuModified(address, size)) {
-        if (BbLegend::PromptByPages() || buffer_cache.GpuWroteBytes(address, size)) {
+        // (GpuWroteBytes asks with a margin on both sides: of the inner part, for these very bytes.)
+        const auto what = !buffer_cache.GpuWroteBytes(address, size) ? PromptTally::Page
+                          : size > 2 * Margin && !buffer_cache.GpuWroteBytes(address + Margin, size - 2 * Margin)
+                              ? PromptTally::Near
+                              : PromptTally::Over;
+        marked = PromptTally::Worse(marked, what);
+        const auto rule = BbLegend::CurrentPromptRule();
+        if (rule == BbLegend::PromptRule::Pages ||
+            (rule == BbLegend::PromptRule::Bytes && what != PromptTally::Page)) {
             return false;
-        }
-        if (beside) {
-            *beside = true;
         }
     }
     std::memcpy(out, reinterpret_cast<const void*>(address), size);
@@ -59,11 +68,12 @@ void Report() {
         ++lines;
         for (int part = 0; part < 2; ++part) {
             const auto& n = tally.parts[part];
-            std::printf("Button legend: prompt %s: %u replaced (%u beside what the GPU wrote), left: %u "
-                        "not readable, %u other corners; %u without its colour%s\n",
-                        part ? "disk" : "sign", n[PromptTally::Replaced], n[PromptTally::Beside],
-                        n[PromptTally::Unread], n[PromptTally::Other], n[PromptTally::Colour],
-                        BbLegend::PromptByPages() ? " (read by pages)" : "");
+            static constexpr const char* rules[] = {"", " (by bytes)", " (by pages)"};
+            std::printf("Button legend: prompt %s: %u replaced (marked as the GPU's: page %u, near %u, over %u), "
+                        "left: %u not readable, %u other corners; %u without its colour%s\n",
+                        part ? "disk" : "sign", n[PromptTally::Replaced], n[PromptTally::Page], n[PromptTally::Near],
+                        n[PromptTally::Over], n[PromptTally::Unread], n[PromptTally::Other], n[PromptTally::Colour],
+                        rules[size_t(BbLegend::CurrentPromptRule())]);
         }
     }
     tally = {};
@@ -79,9 +89,9 @@ bool Rasterizer::LegendPrompt(const GraphicsPipeline* pipeline, u32 index_offset
     if (!set || regs.primitive_type != AmdGpu::PrimitiveType::TriangleList) {
         return false;
     }
-    bool beside = false;
+    auto marked = PromptTally::Replaced;
     const auto read = [&](VAddr address, u32* out, u32 number) {
-        return ReadPromptWords(*memory, buffer_cache, address, out, number, &beside);
+        return ReadPromptWords(*memory, buffer_cache, address, out, number, marked);
     };
     Report();
     const bool wide = regs.index_buffer_type.index_type != AmdGpu::IndexType::Index16;
@@ -175,8 +185,8 @@ bool Rasterizer::LegendPrompt(const GraphicsPipeline* pipeline, u32 index_offset
     index_bind = {memory_stream.Handle(), list_at, vk::IndexType::eUint16};
     tell(2, "drawn as the chosen pad's; stride", stride);
     tally.Note(part, PromptTally::Replaced);
-    if (beside) {
-        tally.Note(part, PromptTally::Beside);
+    if (marked != PromptTally::Replaced) {
+        tally.Note(part, marked);
     }
     if (part == 0 && !LegendPromptColour(pipeline, mesh.colour)) {
         tally.Note(part, PromptTally::Colour);
@@ -204,6 +214,7 @@ bool Rasterizer::LegendPromptColour(const GraphicsPipeline* pipeline,
                 continue;
             }
             std::array<u32, 256> words;
+            auto marked = PromptTally::Replaced;
             u32 size = 0;
             if (const RingBinding* ring = num_ring_stages ? FindRingBinding(*stage, i) : nullptr) {
                 size = ring->size;
@@ -214,7 +225,8 @@ bool Rasterizer::LegendPromptColour(const GraphicsPipeline* pipeline,
                 const auto sharp = desc.GetSharp(*stage);
                 size = sharp.GetSize();
                 if (size >= 16 && size <= sizeof(words) && size % 4 == 0 &&
-                    !ReadPromptWords(*memory, buffer_cache, sharp.base_address, words.data(), size / 4)) {
+                    !ReadPromptWords(*memory, buffer_cache, sharp.base_address, words.data(), size / 4,
+                                     marked)) {
                     continue;
                 }
             }
