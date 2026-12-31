@@ -3,6 +3,7 @@
 #undef NDEBUG
 #include <bit>
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <limits>
 #include <map>
@@ -163,6 +164,59 @@ static void Equals() {
     }
 }
 
+// A sprint with one jolt of 50 to 120 ms. Our clock shows it one frame before the game's long step, with it or one frame
+// after it, with or without a short time behind it; straight on and turning by half a circle a second. No frame is lost.
+static void Jolts() {
+    const Places::Key hero{.shader = 5, .indices = 6, .index_count = 1200, .instances = 1};
+    int lost = 0, runs = 0;
+    for (const float rate : {60.0f, 30.0f, 26.0f, 20.0f}) {
+        for (int ms = 50; ms <= 120; ms += 5) {
+            for (int run = 0; run < 48; ++run) {
+                const float frame = 1 / rate, jolt = ms / 1000.0f, speed = run & 1 ? 1100 : 1300, turn = run & 2 ? 3.1416f : 0;
+                const bool skinned = run & 4, catches_up = run & 8;
+                const int clock = 9 + run / 16;
+                Places places;
+                float x = 0, z = 0, angle = 0;
+                for (int i = 0; i < 24; ++i) {
+                    const float game = i == 10 ? jolt : frame;
+                    if (i) places.NextFrame(i == clock ? jolt : catches_up && i == clock + 1 ? std::max(2 * frame - jolt, 0.004f) : frame);
+                    angle += turn * game;
+                    x += speed * game * std::cos(angle);
+                    z += speed * game * std::sin(angle);
+                    lost += !places.Find(hero, At(x, z), skinned).known && i > 3;
+                }
+                ++runs;
+            }
+        }
+    }
+    if (lost) std::printf("jolts: %d frames lost in %d sprints\n", lost, runs);
+    assert(!lost);
+}
+
+// Equals that walk one behind the other, or side by side, or towards each other, with a jolt every eighth frame: nobody
+// gets another one's vertices.
+static void JoltedEquals() {
+    const Places::Key walker{.shader = 9, .indices = 7, .index_count = 900, .instances = 1};
+    for (int run = 0; run < 48; ++run) {
+        const float apart = run & 1 ? 60 : 90, speed = run & 2 ? 150 : 250;
+        const bool backwards = run & 4, facing = run & 8;
+        const int clock = run / 16;
+        Scene scene;
+        float way = 0;
+        for (int i = 0; i < 80; ++i) {
+            if (i) scene.Next(i % 8 == 3 + clock ? 0.1f : 1.0f / 30);
+            way += speed * (i % 8 == 4 ? 0.1f : 1.0f / 30);
+            for (int k = 0; k < 6; ++k) {
+                const int n = backwards ? 5 - k : k;
+                if (i > 40 && n == 2) continue; // (leaves the view)
+                scene.Draw(n, walker, facing && n % 2 ? At(2000 - way, n * apart) : At(way + n * apart, facing ? n * apart : 0), true);
+            }
+        }
+        if (scene.wrong) std::printf("jolted equals, run %d: %d own, %d none, %d wrong\n", run, scene.own, scene.none, scene.wrong);
+        assert(!scene.wrong && scene.none <= 6);
+    }
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     for (const float fps : {20.0f, 26.0f, 30.0f, 60.0f}) {
@@ -185,6 +239,8 @@ int main() {
         }
     }
     Equals();
+    Jolts();
+    JoltedEquals();
 
     const Places::Key pole{.shader = 1, .indices = 2, .index_count = 300, .instances = 1};
     Places places;
@@ -239,5 +295,5 @@ int main() {
     places.NextFrame();
     const auto broken = places.Find(cart, At(std::numeric_limits<float>::quiet_NaN()));
     assert(!broken.known && !broken.rest);
-    std::puts("Motion places: PASS (rest, leaving, coming, order, walkers, speed, slow frames, rows, crossing, numbers)");
+    std::puts("Motion places: PASS (rest, leaving, coming, order, walkers, speed, slow frames, jolts, rows, crossing, numbers)");
 }

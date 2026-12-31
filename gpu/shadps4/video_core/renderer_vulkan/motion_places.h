@@ -34,6 +34,10 @@ public:
     static constexpr float Rigid = 1200.0f; ///< a second: the first step of a thing whose equals keep no vertices at rest: a
                                             ///< wrong past gives it none, and is withdrawn when the frame ends
     static constexpr float Guess = 3600.0f; ///< a second: a longer step is not noted
+    // Our clock and the game's are not in step: after a jolt the long step may come one frame before or after the long
+    // time. So the speed is the mean of up to three frames, the limits go by the longest of the last three, and what is
+    // followed may be further on along its own way, as far as it gets in Jolt.
+    static constexpr float Jolt = 0.13f; ///< seconds
 
     struct Found {
         uint64_t object = 0; ///< the same number as long as it is followed, never 0
@@ -54,7 +58,7 @@ public:
         ++stats.draws;
         const float at[3] = {Float(world[3]), Float(world[7]), Float(world[11])};
         const uint32_t* first = previous_first.find(key);
-        uint32_t same = 0, near = 0, seen = 0, others = 0; // index + 1
+        uint32_t same = 0, near = 0, ahead = 0, seen = 0, others = 0, ways = 0; // index + 1
         float nearest = 0, closest = 0;
         bool guessed = false, taken = false;
         for (uint32_t i = first ? *first : 0; i; i = previous[i - 1].next) {
@@ -64,23 +68,27 @@ public:
                 same = i;
                 break;
             }
-            float straight = 0, led = 0, last = 0;
+            float straight = 0, led = 0, last = 0, along = 0, stride = 0;
             for (int k = 0; k < 3; ++k) {
                 const float d = at[k] - s.at[k], by = s.speed[k] * seconds;
                 straight += d * d;
                 led += (d - by) * (d - by);
                 last += by * by;
+                along += d * s.step[0][k];
+                stride += s.step[0][k] * s.step[0][k];
             }
+            const float way = stride > 0 ? std::clamp(along / std::sqrt(stride), 0.0f, s.pace * Jolt) : 0;
+            const float off = std::sqrt(std::max(straight - (stride > 0 ? 2 * way * along / std::sqrt(stride) - way * way : 0), 0.0f)); // from its way
             straight = std::sqrt(straight);
             led = std::sqrt(led);
             last = std::sqrt(last);
             // From where its speed leads, or (what stops or turns) from its place. A guessed speed must come again.
             const float distance = s.guess ? led : std::min(straight, led);
-            const float most = s.guess                  ? std::max(0.5f * last, 0.5f * Start * seconds)
-                               : !skinned && last == 0 ? Rigid * seconds
-                                                       : std::max(Start * seconds + last, 2.0f * last);
+            const float most = s.guess                  ? std::max(0.5f * last, 0.5f * Start * reach)
+                               : !skinned && last == 0 ? Rigid * reach
+                                                       : std::max(Start * reach + last, 2.0f * last);
             const bool other = s.taker && !(current[s.taker - 1].world == world);
-            if (distance <= most || (s.guess && straight <= Start * seconds)) { // (false for what is not a number)
+            if (distance <= most || (s.guess && straight <= Start * reach)) { // (false for what is not a number)
                 if (other) {
                     taken = true;
                 } else if (!near || distance < nearest) {
@@ -88,12 +96,16 @@ public:
                     nearest = distance;
                     guessed = s.guess;
                 }
-            } else if (!other && straight <= Guess * seconds && (!seen || straight < closest)) {
+            } else if (!other && !s.guess && s.steps && off <= 0.5f * (std::min(Start, s.pace) * seconds + way)) {
+                ahead = i;
+                ++ways;
+            } else if (!other && straight <= Guess * reach && (!seen || straight < closest)) {
                 seen = i; // too far to be taken for it, unless it goes on so
                 closest = straight;
             }
         }
         stats.equals += others > 1;
+        if (!near && ways == 1) near = ahead; // (only when none is where it should be, and there is no choice)
         Seen now{.world = world, .at = {at[0], at[1], at[2]}};
         Found found;
         if (same) {
@@ -104,6 +116,9 @@ public:
             now.still = uint8_t(std::min(s.still + 1, 2));
             if (now.still < 2 && !s.guess) { // (one picture shown twice does not stop a runner)
                 std::copy(s.speed, s.speed + 3, now.speed);
+                std::copy(&s.step[0][0], &s.step[0][0] + 6, &now.step[0][0]);
+                now.steps = s.steps;
+                now.pace = s.pace;
             }
             ++stats.rest;
         } else if (near) {
@@ -149,19 +164,27 @@ public:
                 }
                 s.guess = false;
                 std::fill(s.speed, s.speed + 3, 0.0f);
+                s.steps = 0;
+                s.pace = 0;
             }
         }
         previous.swap(current);
         previous_first.swap(current_first);
         current.clear();
         current_first.clear();
-        seconds = std::clamp(frame_seconds, 1.0f / 120.0f, 0.1f);
+        times[2] = times[1];
+        times[1] = times[0];
+        times[0] = seconds = std::clamp(frame_seconds, 1.0f / 120.0f, 0.13f);
+        reach = std::min(std::max({times[0], times[1], times[2]}), 0.1f);
     }
 
 private:
     struct Seen {
         World world{};
         float at[3]{}, speed[3]{}; ///< a second
+        float step[2][3]{};        ///< its last ones, the newest first
+        uint8_t steps = 0;         ///< how many of them count
+        float pace = 0;            ///< a second, the fastest it lately was
         uint64_t object = 0;
         uint64_t buffers = 0; ///< of the last draw that found it at rest
         uint32_t next = 0;   ///< of the same key: index + 1
@@ -173,11 +196,17 @@ private:
     };
     float Went(Seen& now, const Seen& past) const {
         float length = 0;
+        const int before = now.guess ? 0 : past.steps;
+        const float time = times[0] + (before > 0 ? times[1] : 0) + (before > 1 ? times[2] : 0);
         for (int k = 0; k < 3; ++k) {
             const float d = now.at[k] - past.at[k];
-            now.speed[k] = d / seconds;
+            now.speed[k] = (d + (before > 0 ? past.step[0][k] : 0) + (before > 1 ? past.step[1][k] : 0)) / time;
+            now.step[1][k] = past.step[0][k];
+            now.step[0][k] = d;
             length += d * d;
         }
+        now.steps = uint8_t(std::min(before + 1, 2));
+        now.pace = std::max(std::hypot(now.speed[0], now.speed[1], now.speed[2]), before ? 0.8f * past.pace : 0.0f);
         return std::sqrt(length);
     }
     static float Float(uint32_t bits) {
@@ -197,6 +226,7 @@ private:
     FlatMap<Key, uint32_t, Hash> previous_first, current_first;
     uint64_t objects = 0;
     float seconds = 1.0f / 30.0f; ///< from the last frame to this one
+    float times[3] = {seconds, seconds, seconds}, reach = seconds; ///< the last three, and the longest
 };
 
 } // namespace Vulkan::Motion
