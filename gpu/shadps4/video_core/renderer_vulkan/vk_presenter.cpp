@@ -611,7 +611,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     {
         const u32 limit = EmulatorSettings.GetFrameLimit();
         const auto seen = BbFilm::Next(BbStats::frame_number.load(std::memory_order_relaxed), limit ? int(1000000 / limit) : 0);
-        frame->stale = seen.stale;
+        const u64 draws = BbStats::draws.load(std::memory_order_relaxed);
+        frame->film = seen.film;
+        frame->stale = BbFilm::GivesWay(seen, draws - std::exchange(film_draws, draws));
     }
     if (BbOrder::Logging()) {
         BbOrder::Drain();
@@ -782,8 +784,21 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             if (Frame* const generated = std::exchange(frame->generated, nullptr)) { // PORT-PAD3
                 free_queue.push(generated);
             }
-            free_queue.push(frame);
-            free_cv.notify_one();
+            // PORT-PAD3: a film's last picture is not drawn into while it may be shown again. A frame that showed it
+            // instead of its own went back before it does: whoever takes the kept one has waited for that one's fence.
+            Frame* back = frame;
+            if (film_last.frame == frame) {
+                back = std::exchange(film_kept, frame);
+            } else if (!frame->film || !BbFilm::On(BbFilm::Hold)) {
+                film_last = {};
+                if (Frame* const kept = std::exchange(film_kept, nullptr)) {
+                    free_queue.push(kept);
+                }
+            }
+            if (back) {
+                free_queue.push(back);
+            }
+            free_cv.notify_all();
         }
     };
 
@@ -903,8 +918,8 @@ bool Presenter::SubmitToSwapchain(const PresentSource& given) {
             source.image = before[0].image;
         }
         before = {before[1], given};
-        // PORT-PAD3: never an older picture of a film after a newer one. The last frame's image is given back, but the
-        // pool goes round: it is not drawn into again for the two frames this may last.
+        // PORT-PAD3: a frame with an older picture of the film gives way to the last one, at most twice in a row (the
+        // game catches up in the next frame; if it stopped the film just then, its last set is shown from the third on).
         if (source.frame->stale && BbFilm::On(BbFilm::Hold) && film_last.image && film_last.width == source.width &&
             film_last.height == source.height && film_held_row < 2) {
             source.image = film_last.image;
@@ -912,7 +927,7 @@ bool Presenter::SubmitToSwapchain(const PresentSource& given) {
             if (const u32 n = ++film_held; n <= 5 || n % 100 == 0) {
                 std::printf("Film: an older picture was not shown (%u so far)\n", n);
             }
-        } else {
+        } else if (source.frame->film && BbFilm::On(BbFilm::Hold)) {
             film_last = given;
             film_held_row = 0;
         }
@@ -1451,14 +1466,15 @@ Frame* Presenter::GetRenderFrame(bool capped) {
         // present thread does more per frame then, and frames queued for it are frames of latency.
         free_cv.wait(lock, [this, capped] {
             const u32 cap = capped ? frames_cap.load(std::memory_order_relaxed) : 0;
-            return !free_queue.empty() && (cap == 0 || present_frames.size() - free_queue.size() < cap);
+            const size_t kept = film_kept != nullptr; // PORT-PAD3: shown and done with
+            return !free_queue.empty() && (cap == 0 || present_frames.size() - free_queue.size() - kept < cap);
         });
         LOG_DEBUG(Render_Vulkan, "Got render frame, remaining {}", free_queue.size() - 1);
 
         // Take the frame from the queue
         frame = free_queue.front();
         free_queue.pop();
-        frame->stale = false; // PORT-PAD3
+        frame->film = frame->stale = false; // PORT-PAD3
     }
 
     const vk::Device device = instance.GetDevice();

@@ -194,42 +194,61 @@ static void NativeDue() {
     CHECK(free_at < 18000 * period + 5.0);
 }
 
-/// A film in two sets of planes, one picture a frame: `due` is when a picture comes in the frame (0 to 1), a frame looks
-/// for a picture at its start and chooses the set to draw at 0.4: between the two it draws the set before it is filled.
-static int FilmRun(double due, double pictures, bool move, int& backwards) {
+/// A film in two sets of planes under the limit of 30: `pictures` a frame, `due` is when a picture comes in the frame (0 to
+/// 1). A frame looks for a picture at its start and chooses the set to draw at 0.4: between the two it draws the set before
+/// it is filled. The set is then in use, and the next picture comes in only two frames later (seen on the device).
+struct FilmResult {
+    int moves{}, last{}, backwards{}, held{}, missing{};
+};
+static FilmResult FilmRun(double due, double pictures, bool move, int frames = 3600, std::uint64_t draws = 9) {
     BbFilm::Watch watch;
     BbFilm::Beat beat;
+    FilmResult out;
     std::uint32_t filled[2] = {0, 0}, now = 100;
-    int content[2] = {-1, -1}, taken = 0, next = 0, moves = 0, shown = -1;
+    int content[2] = {-1, -1}, taken = 0, next = 0, shown = -1, busy = 0;
     double start = 0.0;
-    backwards = 0;
-    for (int i = 0; i < 1500; ++i, ++now) {
-        const auto ready = [&](double at) { return int(std::floor((start + at) * pictures - due)); };
-        const bool copy = ready(0.0) >= taken;
+    for (int i = 0; i < frames; ++i, ++now) {
+        const double jitter = (i * 7919 % 13 - 6) / 100.0;
+        const auto ready = [&](double at) { return int(std::floor((start + jitter + at) * pictures - due)); };
+        const bool copy = ready(0.0) >= taken && i >= busy;
         if (copy) {
             content[next] = ready(0.0);
             filled[next] = now;
             taken = content[next] + 1;
             next ^= 1;
             watch.Filled(now);
+        } else {
+            ++out.missing;
         }
-        const int draw = !copy && ready(0.4) >= taken ? next : next ^ 1;
+        const bool early = !copy && i >= busy && ready(0.4) >= taken;
+        if (early) busy = i + 3;
+        const int draw = early ? next : next ^ 1;
         watch.Drawn(filled[draw]);
         const auto seen = watch.Next(now + 1);
-        if (!seen.stale) {
-            if (content[draw] < shown) ++backwards;
+        if (BbFilm::GivesWay(seen, draws)) {
+            ++out.held;
+        } else {
+            if (content[draw] < shown) ++out.backwards;
             shown = content[draw];
         }
-        double jitter = (i * 7919 % 13 - 6) / 100.0;
         const double part = beat.Next(seen);
-        if (move && part > 0) start += part, ++moves;
-        start = std::floor(start) + 1.0 + (start - std::floor(start)) + (i % 2 ? jitter : -jitter);
+        if (move && part > 0) start += part, ++out.moves, out.last = i;
+        start += 1.0;
+    }
+    return out;
+}
+
+/// What a frame brought, from the recordings of the device: "." a new picture, "-" none, "S" none and the older set drawn.
+static int Moves(const char* frames, int* first = nullptr) {
+    BbFilm::Beat beat;
+    int moves = 0;
+    for (int i = 0; frames[i]; ++i) {
+        if (beat.Next({true, frames[i] == '.', frames[i] == 'S'}) > 0 && moves++ == 0 && first) *first = i;
     }
     return moves;
 }
 
 static void Films() {
-    int backwards = 0;
     BbFilm::Watch still; // no film: nothing is ever held back
     still.Drawn(5);
     CHECK(!still.Next(6).stale);
@@ -247,27 +266,55 @@ static void Films() {
     CHECK(!w.Next(16).stale); // one of the planes is of the last picture
     w.Drawn(10);
     CHECK(!w.Next(60).film); // the film is over
-    // 24 a second: every fifth frame is without a picture, that alone moves nothing.
-    BbFilm::Beat even;
-    for (int i = 0; i < 1000; ++i) CHECK(even.Next({true, i % 5 != 4, false}) == 0.0);
-    // Now and then one without: nothing either.
-    BbFilm::Beat rare;
-    for (int i = 0; i < 1000; ++i) CHECK(rare.Next({true, i % 40 != 39, false}) == 0.0);
-    // At the wrong point: moved, but not for ever.
+    // The release's film at its bad place, 150 frames as recorded: moved within the first second.
+    int first = 0;
+    CHECK(Moves("..-..-.-..S--....S--..S--..S--.....S--..S--..S--..S--.........S--........S--.......S--..S--....S--...S--...S--..S--.-"
+                "..-.-..-.-......S--...S--..S--..S", &first) >= 1);
+    CHECK(first < 40);
+    // The developers' logos, a film's start, the loop after it: one older set at a change of film or a hitch.
+    CHECK(Moves(".........................................S-----------------.--.........S--............................") == 0);
+    CHECK(Moves("..........................................S-------------------..-..-..................................") == 0);
+    CHECK(Moves(".........S--.......................................................................................") == 0);
+    CHECK(Moves("..-..-.-.-.......S--...............................................................................") == 0);
+    CHECK(Moves("........................S-------------................S--..........................................") == 0);
+    // 24 and 25 a second with the older set in every gap: no place is better.
+    BbFilm::Beat even, five;
+    for (int i = 0; i < 3000; ++i) {
+        CHECK(even.Next({true, i % 5 != 4, i % 5 == 4}) == 0.0);
+        CHECK(five.Next({true, i % 6 != 5, i % 6 == 5}) == 0.0);
+    }
+    // A film that no place helps: not for ever.
     BbFilm::Beat bad;
     int moves = 0;
-    for (int i = 0; i < 600; ++i) moves += bad.Next({true, i % 3 != 0, i % 9 == 0}) > 0;
+    for (int i = 0; i < 20000; ++i) moves += bad.Next({true, i % 3 == 0, i % 3 == 1}) > 0;
     CHECK(moves == BbFilm::Beat::Tries);
-    // A place that turns bad once in a while is left each time.
+    // A good place that is lost after minutes (a hitch of the game) is looked for again, each time.
     BbFilm::Beat seldom;
     moves = 0;
-    for (int i = 0; i < 8000; ++i) moves += seldom.Next({true, i % 800 != 700, i % 800 == 700}) > 0;
+    for (int i = 0; i < 20000; ++i) moves += seldom.Next({true, i % 2000 < 1970 || i % 2000 > 1980 || i % 3 == 0, i % 2000 >= 1970 && i % 2000 <= 1980 && i % 3 == 1}) > 0;
     CHECK(moves == 10);
-    for (double due = 0.05; due < 1.0; due += 0.1) {
-        const int n = FilmRun(due, 1.0, true, backwards);
-        CHECK(backwards == 0);
-        CHECK(n <= 3);
+
+    // Two minutes of a film at each rate, wherever it starts.
+    for (const auto& [name, rate] : std::initializer_list<std::pair<const char*, double>>{
+             {"23.976", 0.7992}, {"24", 0.8}, {"25", 25.0 / 30}, {"29.97", 0.999}, {"30", 1.0}, {"60", 2.0}}) {
+        int most = 0, last = 0, held = 0, missing = 0, without = 0;
+        for (double due = 0.0; due < 1.0; due += 0.05) {
+            const FilmResult r = FilmRun(due, rate, true), still = FilmRun(due, rate, false);
+            CHECK(r.backwards == 0);
+            most = std::max(most, r.moves), last = std::max(last, r.last);
+            held = std::max(held, r.held), missing = std::max(missing, r.missing), without = std::max(without, still.missing);
+        }
+        std::printf("film of %s at limit 30: at most %d moves, the last at frame %d; held %d, without a picture %d (never moved: %d)\n",
+                    name, most, last, held, missing, without);
+        CHECK(most <= BbFilm::Beat::Tries);
+        if (rate == 1.0) CHECK(most >= 1 && last < 120 && missing < 40 && without > 900);
+        if (rate == 2.0) CHECK(most == 0 && held == 0);
     }
+    // The hold: a menu over a film of 24 a second keeps its frames, but for the first seconds; the film alone is held; a
+    // film of 30 is held with an interface too.
+    CHECK(FilmRun(0.3, 0.8, true, 3600, 60).held <= BbFilm::Watch::Slower / 4);
+    CHECK(FilmRun(0.3, 0.8, true, 3600, 9).backwards == 0);
+    CHECK(FilmRun(0.2, 1.0, true, 3600, 60).backwards == 0);
 }
 
 int main() {
