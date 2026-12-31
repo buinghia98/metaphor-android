@@ -470,7 +470,7 @@ final class MtLook {
         List<String> helps=help.isEmpty() ? new ArrayList<>() : lines(p,help,helpSize,SERIF,helpWide);
         if (helps.size()>3) { helpSize=13; helps=lines(p,help,helpSize,SERIF,helpWide); }
         bandHigh=help.isEmpty() ? 38 : Math.max(58,helps.size()*(helpSize+4)+22);
-        final float band=58;       // the rows' room does not change with the help's length
+        final float band=foot(p,s,helpSize,helpWide); // the rows' room does not change with the chosen row's help
 
         if (full) {
             p.fade(0,0,width,HIGH,DEEP,DEEPER);
@@ -554,6 +554,18 @@ final class MtLook {
         }
         if (!s.actions.isEmpty()) actions(p,s,left,left+w,bottom+10,now);
         helpBand(p,s,helps,helpSize,in);
+    }
+
+    private final java.util.Map<String,Integer> helpLines=new java.util.HashMap<>();
+    private float helpLinesAt;
+    /** The room for the help line below the rows: two lines; on a page with buttons, which stand right above it, as many as the
+     *  longest help of its rows takes. */
+    private float foot(Painter p,MtPage s,float size,float wide) {
+        int most=2;
+        if (helpLinesAt!=wide || helpLines.size()>200) { helpLines.clear(); helpLinesAt=wide; }
+        if (!s.actions.isEmpty()) for (MtPage.Row r:s.rows) if (!r.help.isEmpty())
+            most=Math.max(most,helpLines.computeIfAbsent(r.help,h -> lines(p,h,size,SERIF,wide).size()));
+        return most==2 ? 58 : most*(size+4)+22;
     }
 
     private float actionWidth(Painter p,MtPage.Row r,float w) { return Math.min(w,p.width(r.label,19,BOLD)+44); }

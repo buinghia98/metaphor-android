@@ -279,6 +279,21 @@ public final class MenuTest {
         done=0; g.look.activate(); check(done==100,"Apply");
         g.key(MtLook.UP); check(g.chosen().equals("VSync"),"up from the buttons to the last setting");
 
+        // Three lines of help: the button above them is whole, whatever row is chosen.
+        for (int row=0;row<2;++row) {
+            MtPage three=live(false); three.actions.clear(); three.action("Done",() -> done+=1000);
+            StringBuilder words=new StringBuilder();
+            while (new Awt().width(words.toString(),15,0)<2.4f*(W-250)) words.append("what this is for ");
+            three.rows.get(0).help=words.toString().trim();
+            float low=0;
+            for (float y=380;y<540;++y) {
+                Shown t=new Shown(three); if (row==1) t.key(MtLook.DOWN);
+                done=0; t.look.tap(460,y); if (done==1000) low=y;
+            }
+            check(low>380 && low<540-(3*19+22),"the button ends above three lines of help: "+low);
+            if (row==0 && args.length>0) { new File(args[0]).mkdirs(); new Shown(three).save(args[0],"graphics-three-lines.png"); }
+        }
+
         StringBuilder licences=new StringBuilder();
         for (int i=0;i<300;++i) licences.append("line ").append(i).append('\n');
         MtPage about=new MtPage(); about.title="About"; about.wide=true;
