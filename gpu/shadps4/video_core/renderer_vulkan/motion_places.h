@@ -39,6 +39,7 @@ public:
         uint64_t object = 0; ///< the same number as long as it is followed, never 0
         bool rest = false;   ///< the matrix is last frame's
         bool known = false;  ///< it was there last frame
+        bool shared = false; ///< at rest, and a draw with other vertex buffers had its very matrix in this frame
     };
     struct Stats {
         uint64_t draws{}, rest{}, moved{}, fresh{}, refused{}, equals{};
@@ -48,8 +49,8 @@ public:
         float farthest = 0;   ///< the longest step taken for a movement
     } stats;
 
-    /// `skinned`: its vertices are kept in every frame, at rest too.
-    Found Find(const Key& key, const World& world, bool skinned = false) {
+    /// `skinned`: its vertices are kept in every frame, at rest too. `buffers`: its vertex buffers, for Found::shared only.
+    Found Find(const Key& key, const World& world, bool skinned = false, uint64_t buffers = 0) {
         ++stats.draws;
         const float at[3] = {Float(world[3]), Float(world[7]), Float(world[11])};
         const uint32_t* first = previous_first.find(key);
@@ -97,8 +98,9 @@ public:
         Found found;
         if (same) {
             Seen& s = previous[same - 1];
-            found = {s.object, true, true};
+            found = {s.object, true, true, s.stayed && s.buffers != buffers};
             s.stayed = true;
+            s.buffers = buffers;
             now.still = uint8_t(std::min(s.still + 1, 2));
             if (now.still < 2 && !s.guess) { // (one picture shown twice does not stop a runner)
                 std::copy(s.speed, s.speed + 3, now.speed);
@@ -161,6 +163,7 @@ private:
         World world{};
         float at[3]{}, speed[3]{}; ///< a second
         uint64_t object = 0;
+        uint64_t buffers = 0; ///< of the last draw that found it at rest
         uint32_t next = 0;   ///< of the same key: index + 1
         uint32_t from = 0;   ///< its past in `previous`: index + 1
         uint32_t taker = 0;  ///< the last one in `current` whose past it is: index + 1

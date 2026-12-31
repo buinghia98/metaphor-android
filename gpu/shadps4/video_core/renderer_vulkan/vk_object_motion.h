@@ -45,7 +45,7 @@ public:
     /// when that cannot be read; `skinned`: the chip wrote its vertices. By its place (motion_places.h), or by its turn
     /// among its equals (as before: BB_OBJECT_MOTION_PLACE=0, or while the file BB_OBJECT_MOTION_TURN_FILE names is there).
     bool TitleMoves(const Motion::History::GateKey& key, const Motion::Places::World* world, bool skinned,
-                    Motion::Anchor anchor);
+                    Motion::Anchor anchor, u64 vertex_buffers);
     /// Index range and topology hash of an indexed draw, reused across frames.
     template <class Scan>
     Motion::IndexRangeCache::Result IndexRange(const Motion::IndexRangeCache::Key& key,
@@ -115,8 +115,9 @@ private:
     bool by_place = true;   ///< this frame
     u64 object = 0;         ///< the draw's, for its PrepareDraw; 0: by its turn
     struct Turns {
-        u64 rest{}, skinned{}, unread{}, frames{}, cycles{};
-    } turns; ///< since the last report; rest: things at rest that their turn would have given a vector
+        u64 rest{}, skinned{}, shared{}, unread{}, frames{}, cycles{};
+    } turns; ///< since the last report; rest: things at rest that their turn would have given a vector; shared:
+             ///< skinned draws with the matrix of an equal that has other vertex buffers (told apart by their turn)
     bool report = false;
     std::chrono::steady_clock::time_point frame_began{};
     void ReportPlaces();

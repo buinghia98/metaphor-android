@@ -153,6 +153,14 @@ static void Equals() {
         one.Draw(2, walker, At(0), true);
     }
     assert(one.own == 2 && !one.wrong);
+    // They are reported when their vertex buffers differ; the same thing drawn twice is not.
+    Places equal;
+    for (int i = 0; i < 2; ++i) {
+        if (i) equal.NextFrame();
+        assert(!equal.Find(walker, At(0), true, 11).shared);
+        assert(!equal.Find(walker, At(0), true, 11).shared);
+        assert(equal.Find(walker, At(0), true, 12).shared == (i > 0));
+    }
 }
 
 int main() {

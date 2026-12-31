@@ -2333,7 +2333,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                                                      .index_count = regs.num_indices,
                                                      .instances = instances,
                                                      .first_instance = first_instance},
-                                                    read ? &world : nullptr, title_moves, anchor);
+                                                    read ? &world : nullptr, title_moves, anchor,
+                                                    motion_geometry);
             title_moving += title_moves;
         }
         if (title_motion ? title_moves : !gated || object_motion->Moving({.shader = vs.pgm_hash,
