@@ -8,6 +8,7 @@
 # Bundled when present: the Turnip GPU driver (BB_DRIVERS_DIR) and the MAKO-FG model (BB_MAKO_DIR). Never: Lossless.dll, game files.
 # MT_UPDATE_REPO: the public GitHub repository the app looks for its updates in (default below; empty: none, and no network use for it).
 # MT_APP_ID, MT_APP_LABEL, MT_APP_VERSION: a test build with an application id of its own, beside the installed app (docs/mt/build.md);
+# MT_APP_VERSION_CODE: its version code (default the manifest's), higher than that of the test build it is to replace;
 # it has its own icon and keeps its save backups in a folder of their own.  MT_KEYSTORE: another place for the key below.
 # Signed with a test key this script makes in out/mt-app/ (not in git). Result: out/mt-app/Metaphor-Android-debug.apk
 set -euo pipefail
@@ -153,7 +154,7 @@ cp tools/android/frontend/res/drawable/{ic_cpu,ic_download}.xml "$out/res/drawab
 cp tools/mt/app/AndroidManifest.xml "$out/AndroidManifest.xml"
 if $beside; then
     cp -R tools/mt/app/res-test/. "$out/res/"
-    python3 -I tools/mt/test_manifest.py "$out/AndroidManifest.xml" "$app_id" "${MT_APP_LABEL:-Metaphor Test}" "${MT_APP_VERSION:-}"
+    python3 -I tools/mt/test_manifest.py "$out/AndroidManifest.xml" "$app_id" "${MT_APP_LABEL:-Metaphor Test}" "${MT_APP_VERSION:-}" "${MT_APP_VERSION_CODE:-}"
 fi
 find "$out/res" "$out/assets" -name '._*' -delete
 "$llvm/bin/aarch64-linux-android28-clang" -fuse-ld=lld -std=c11 -O2 -g "-ffile-prefix-map=$HOME/=" "-ffile-prefix-map=$root/=" \

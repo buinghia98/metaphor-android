@@ -28,9 +28,9 @@ generation. `Lossless.dll` is never part of the build.
 ## The app
 `tools/mt/build-apk.sh`; `MT_UPDATE_REPO` is where it looks for its updates (`update.md`).
 
-A test build beside the installed app: `MT_APP_ID=local.metaphor.test MT_APP_LABEL="Metaphor Test" MT_APP_VERSION=1.0.0-test
+A test build beside the installed app: `MT_APP_ID=local.metaphor.test MT_APP_LABEL="Metaphor Test" MT_APP_VERSION=1.0.0-test MT_APP_VERSION_CODE=48
 MT_KEYSTORE=<kept outside the repository> tools/mt/build-apk.sh`. It has its own id, name, icon (`tools/mt/app/res-test`), data and
-saves, no updates, and writes its save backups to `Metaphor Test saves` beside `Metaphor saves`, which it only reads. The classes and
+(the version code has to be higher than that of the test build it replaces) saves, no updates, and writes its save backups to `Metaphor Test saves` beside `Metaphor saves`, which it only reads. The classes and
 the JNI names stay in `com.ducvd89.metaphor`. The app's own icon picture (`icon_art`) is not in the repository.
 
 ## The external drive loses mapped writes
