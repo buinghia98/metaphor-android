@@ -20,12 +20,14 @@ import java.util.regex.Pattern;
 /** Keeps the saves outside the app's storage (they go away with the app): a backup into the player's folder after each
  *  save, and putting one back. A backup is written beside its name and renamed, read back first; only the last KEEP of
  *  one "line" of play are kept. A new install starts its own line, so it never pushes out the backups of the one before.
+ *  A test build beside the other app (`beside`) names its backups differently, reads the other's, and touches only its own
+ *  (SaveGuard).
  *  Use from one thread at a time. No Android classes (tests/mt/saves). */
 final class SaveKeeper {
     static final int KEEP=10, KEEP_SAFETY=3, KEEP_LOCAL=2;
     /** The save folder has to be still this long before it is copied; a failed backup is tried again after RETRY. */
     static final long QUIET=4000, RETRY=60000;
-    private static final Pattern NAME=Pattern.compile(Title.NAME+"-saves-(\\d{8}-\\d{6})(?:\\.(\\d+))?-(auto|safety)-([0-9a-f]{8})\\.zip");
+    private static final Pattern NAME=Pattern.compile(Title.NAME+"(-Test)?-saves-(\\d{8}-\\d{6})(?:\\.(\\d+))?-(auto|safety)-([0-9a-f]{8})\\.zip");
     private static final String PART=".part";
 
     interface Place {
@@ -37,10 +39,10 @@ final class SaveKeeper {
     interface Fill { void into(File dir) throws IOException; }
 
     static final class Backup implements Comparable<Backup> {
-        final String name, stamp, line; final boolean safety; final int n;
+        final String name, stamp, line; final boolean safety, test; final int n;
         private final SaveStore in;
         private Backup(Matcher m,SaveStore in) {
-            this.in=in; name=m.group(); stamp=m.group(1); n=m.group(2)==null ? 1 : Integer.parseInt(m.group(2)); safety="safety".equals(m.group(3)); line=m.group(4);
+            this.in=in; name=m.group(); test=m.group(1)!=null; stamp=m.group(2); n=m.group(3)==null ? 1 : Integer.parseInt(m.group(3)); safety="safety".equals(m.group(4)); line=m.group(5);
         }
         /** Newest first. */
         @Override public int compareTo(Backup o) { int c=o.stamp.compareTo(stamp); return c!=0 ? c : o.n-n; }
@@ -58,14 +60,18 @@ final class SaveKeeper {
     private final File saves, restoring, ready, stateFile;
     private final Place place;
     private final LongSupplier clock;
+    private final boolean beside;
+    private final String prefix;
     private final java.util.Properties state=new java.util.Properties();
     private String seen, handled;
     private long changedAt, failedAt;
     /** For tests: called between the steps of a restore. */
     Runnable betweenSteps=() -> {};
 
-    SaveKeeper(File saves,File stateFile,Place place,LongSupplier clock) {
+    SaveKeeper(File saves,File stateFile,Place place,LongSupplier clock) { this(saves,stateFile,place,clock,false); }
+    SaveKeeper(File saves,File stateFile,Place place,LongSupplier clock,boolean beside) {
         this.saves=saves; this.stateFile=stateFile; this.place=place; this.clock=clock;
+        this.beside=beside; prefix=beside ? SaveGuard.OURS : SaveGuard.THEIRS;
         File parent=saves.getAbsoluteFile().getParentFile();
         restoring=new File(parent,saves.getName()+".restoring"); ready=new File(parent,saves.getName()+".ready");
         try {
@@ -159,8 +165,9 @@ final class SaveKeeper {
     private boolean backup(File from,boolean always,boolean safety) throws IOException {
         SaveStore store=place.open();
         List<String> names=store.names();
+        if (beside) SaveGuard.check(names); // before anything is made, renamed or deleted there
         // Parts left by a kill in the middle of a backup.
-        for (String n:names) if (n.startsWith(Title.NAME+"-saves-") && n.endsWith(PART)) store.delete(n);
+        for (String n:names) if (n.startsWith(prefix) && n.endsWith(PART)) store.delete(n);
         String before=safety ? files(from) : signature();
         if (before==null) return false;
         if (!always) {
@@ -173,8 +180,8 @@ final class SaveKeeper {
             }
         }
         String stamp=new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date(clock.getAsLong()));
-        String kind="-"+(safety ? "safety" : "auto")+"-"+line()+".zip", name=Title.NAME+"-saves-"+stamp+kind;
-        for (int n=2;names.contains(name);++n) name=Title.NAME+"-saves-"+stamp+"."+n+kind;
+        String kind="-"+(safety ? "safety" : "auto")+"-"+line()+".zip", name=prefix+stamp+kind;
+        for (int n=2;names.contains(name);++n) name=prefix+stamp+"."+n+kind;
         String part=name+PART;
         SaveArchive.Contents written;
         boolean done=false;
@@ -201,12 +208,12 @@ final class SaveKeeper {
         try {
             int kept=1;
             for (Backup b:sorted(store,store.names()))
-                if (b.safety==safety && b.line.equals(line()) && !b.name.equals(fresh) && ++kept>(safety ? KEEP_SAFETY : KEEP)) store.delete(b.name);
+                if (b.test==beside && b.safety==safety && b.line.equals(line()) && !b.name.equals(fresh) && ++kept>(safety ? KEEP_SAFETY : KEEP)) store.delete(b.name);
         } catch (IOException | RuntimeException ignored) {} // the new backup is in place; the old ones go another time
     }
-    private static List<Backup> sorted(SaveStore in,List<String> names) {
+    private List<Backup> sorted(SaveStore in,List<String> names) {
         List<Backup> out=new ArrayList<>();
-        for (String n:names) { Matcher m=NAME.matcher(n); if (m.matches()) out.add(new Backup(m,in)); }
+        for (String n:names) { Matcher m=NAME.matcher(n); if (m.matches() && (beside || m.group(1)==null)) out.add(new Backup(m,in)); }
         Collections.sort(out);
         return out;
     }
@@ -243,7 +250,7 @@ final class SaveKeeper {
         SaveArchive.Contents now=current();
         return now.hasSlots() && now.saved()>s.contents.saved()+2000;
     }
-    Staged stage(Backup b) throws IOException { return stage(b.in.open(b.name),b.line); }
+    Staged stage(Backup b) throws IOException { return stage(b.in.open(b.name),b.test==beside ? b.line : null); } // another app's line stays its own
     Staged stage(InputStream zip) throws IOException { return stage(zip,null); }
     private Staged stage(InputStream zip,String line) throws IOException {
         cancel();
@@ -333,7 +340,7 @@ final class SaveKeeper {
         File at=chosen;
         if (at==null || !at.isDirectory()) {
             at=game;
-            while (at!=null && (at.getName().equals(Title.TITLES[0]) || at.getName().equals("game") || at.getName().equals("Metaphor unpacked"))) at=at.getParentFile();
+            while (at!=null && (at.getName().equals(Title.TITLES[0]) || at.getName().equals("game") || at.getName().equals("Metaphor unpacked") || at.getName().equals("Metaphor Test unpacked"))) at=at.getParentFile();
         }
         return at==null ? null : new File(at,Title.NAME+" saves");
     }

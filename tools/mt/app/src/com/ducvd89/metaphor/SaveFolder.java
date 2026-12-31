@@ -72,6 +72,8 @@ final class SaveFolder {
     private static final class Saving extends IOException { Saving() { super("The game is saving right now. Try again in a moment."); } }
 
     private final SaveKeeper keeper;
+    private final boolean beside;
+    private final String top;
     private final File saves, stateFile;
     private final LongSupplier clock;
     private String address="";
@@ -84,7 +86,10 @@ final class SaveFolder {
     private volatile Next waits;
     private volatile String failure;
 
-    SaveFolder(SaveKeeper keeper,File saves,File stateFile,LongSupplier clock) {
+    SaveFolder(SaveKeeper keeper,File saves,File stateFile,LongSupplier clock) { this(keeper,saves,stateFile,clock,false); }
+    /** `beside`: a test build, with a folder name of its own; it leaves a folder of the other app alone (SaveGuard). */
+    SaveFolder(SaveKeeper keeper,File saves,File stateFile,LongSupplier clock,boolean beside) {
+        this.beside=beside; top=beside ? SaveGuard.FOLDER : TOP;
         this.keeper=keeper; this.saves=saves; this.stateFile=stateFile; this.clock=clock;
     }
 
@@ -176,22 +181,27 @@ final class SaveFolder {
     private There scan(SaveTree tree,boolean quick) throws IOException {
         List<SaveTree.Item> root=tree.list("");
         if (root==null) throw new SaveStore.Unusable("The folder is gone");
+        if (beside) { // every writing starts with a scan
+            List<String> names=new java.util.ArrayList<>();
+            for (SaveTree.Item i:root) names.add(i.name);
+            SaveGuard.check(names);
+        }
         There t=new There();
         scan(tree,"",quick,t);
         return t;
     }
     private void scan(SaveTree tree,String dir,boolean quick,There t) throws IOException {
-        List<SaveTree.Item> items=tree.list(dir.isEmpty() ? TOP : TOP+"/"+dir);
+        List<SaveTree.Item> items=tree.list(dir.isEmpty() ? top : top+"/"+dir);
         if (items==null) return;
         for (SaveTree.Item i:items) {
             String path=SaveTree.in(dir,i.name);
             if (i.folder) { scan(tree,path,quick,t); continue; }
-            if (path.equals(LIST)) { t.list=true; t.listed=readList(tree.read(TOP+"/"+LIST)); continue; }
+            if (path.equals(LIST)) { t.list=true; t.listed=readList(tree.read(top+"/"+LIST)); continue; }
             if (i.name.startsWith(NEW) || i.name.endsWith(SaveArchive.TEMPORARY) || !SaveArchive.valid(path)) continue;
             long[] stamp=stamps.get(path);
             Save known=quick && agreed!=null && i.time>0 && stamp!=null && stamp[0]==i.size && stamp[1]==i.time ? agreed.get(path) : null;
             if (known==null || known.size!=i.size) {
-                byte[] data=tree.read(TOP+"/"+path);
+                byte[] data=tree.read(top+"/"+path);
                 known=new Save(sha(data),data.length,i.time);
             } else known=new Save(known.sha,known.size,i.time);
             t.all.put(path,known);
@@ -316,9 +326,9 @@ final class SaveFolder {
         agree(files,there);
     }
     /** The folder's files as they were seen, each checked, with their times. */
-    private static void copy(SaveTree tree,Saves files,File into) throws IOException {
+    private void copy(SaveTree tree,Saves files,File into) throws IOException {
         for (Map.Entry<String,Save> e:files.entrySet()) {
-            byte[] data=tree.read(TOP+"/"+e.getKey());
+            byte[] data=tree.read(top+"/"+e.getKey());
             if (!sha(data).equals(e.getValue().sha)) throw new Changed();
             File to=new File(into,e.getKey());
             if (!to.getParentFile().isDirectory() && !to.getParentFile().mkdirs()) throw new IOException("Cannot make a folder for the saves");
@@ -379,19 +389,19 @@ final class SaveFolder {
         TreeSet<String> replaced=new TreeSet<>();
         for (Map.Entry<String,Save> e:base.entrySet()) if (!e.getValue().same(want.get(e.getKey()))) replaced.add(e.getKey());
         // A file may have changed with the same size and time: what goes away is read first.
-        for (String p:replaced) if (!sha(tree.read(TOP+"/"+p)).equals(base.get(p).sha)) throw new Changed();
+        for (String p:replaced) if (!sha(tree.read(top+"/"+p)).equals(base.get(p).sha)) throw new Changed();
         agreed=base; stamps=there.stamps; pushing=want;
         keep();
         stamps.keySet().removeAll(replaced);   // the new ones may get the old ones' size and time
-        if (all && there.list) tree.remove(TOP+"/"+LIST);   // it is of saves that are going away
+        if (all && there.list) tree.remove(top+"/"+LIST);   // it is of saves that are going away
         for (Map.Entry<String,Save> e:want.entrySet()) {
             if (e.getValue().same(base.get(e.getKey()))) continue;
             byte[] data=Files.readAllBytes(new File(saves,e.getKey()).toPath());
             if (!sha(data).equals(e.getValue().sha)) throw new Saving();
-            put(tree,TOP+"/"+e.getKey(),data);
+            put(tree,top+"/"+e.getKey(),data);
         }
-        for (String p:replaced) if (!want.containsKey(p)) tree.remove(TOP+"/"+p);
-        put(tree,TOP+"/"+LIST,writeList(want));
+        for (String p:replaced) if (!want.containsKey(p)) tree.remove(top+"/"+p);
+        put(tree,top+"/"+LIST,writeList(want));
         There now=scan(tree,true);
         if (!now.complete() || !now.listed.same(want)) throw new IOException("the folder does not hold what was written");
         putAt=clock.getAsLong();

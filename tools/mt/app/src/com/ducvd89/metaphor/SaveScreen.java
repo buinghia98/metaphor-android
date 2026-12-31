@@ -60,9 +60,9 @@ final class SaveScreen {
         keeper=new SaveKeeper(SaveBackup.saves(base),new File(base,"save-backup.properties"),new SaveKeeper.Place() {
             @Override public SaveStore open() throws IOException { return store(); }
             @Override public List<SaveStore> before() { return storesBefore(); }
-        },System::currentTimeMillis);
+        },System::currentTimeMillis,UpdateSource.BESIDE);
         keeper.recover(); // before anything can start the game
-        folder=new SaveFolder(keeper,SaveBackup.saves(base),new File(base,"save-folder.state"),System::currentTimeMillis);
+        folder=new SaveFolder(keeper,SaveBackup.saves(base),new File(base,"save-folder.state"),System::currentTimeMillis,UpdateSource.BESIDE);
         folder.use(own());
         thread.scheduleWithFixedDelay(() -> look(SaveKeeper.QUIET),EVERY,EVERY,TimeUnit.MILLISECONDS);
     }
@@ -165,10 +165,12 @@ final class SaveScreen {
     private interface Answer { void run() throws IOException; }
     /** What is in the picked folder, and then which saves count. */
     private void picked(Uri uri) {
-        String address=address(uri);
-        if (address==null) { tell("This folder does not work","The app may not write in that folder. Choose another one."); return; }
         thread.execute(() -> {
             try {
+                // Before address(), which writes to see whether it may. A folder that cannot be read is not taken either.
+                if (UpdateSource.BESIDE && theirs(uri)) throw new SaveArchive.Bad(SaveGuard.WHY);
+                String address=address(uri);
+                if (address==null) { tell("This folder does not work","The app may not write in that folder. Choose another one."); return; }
                 SaveTree tree=tree(address);
                 String name=tree instanceof SaveSafTree ? ((SaveSafTree)tree).name() : new File(address).getName();
                 SaveFolder.Start l=folder.look(tree);
@@ -177,6 +179,27 @@ final class SaveScreen {
                 else ask("There are saves in this folder",l,mine,theirs,"Back",() -> letGo(uri));
             } catch (IOException | RuntimeException e) { tell("This folder does not work",SaveFolder.words(e)); }
         });
+    }
+    /** A test build: the folder, or one around it, is the other app's (SaveGuard). Only reads. */
+    private boolean theirs(Uri uri) throws IOException {
+        File dir=MtActivity.folderOf(uri);
+        if (dir!=null && SaveGuard.theirs(dir) || SaveGuard.theirs(DocumentsContract.getTreeDocumentId(uri))) return true;
+        List<SaveTree.Item> in=new SaveSafTree(activity.getContentResolver(),uri).list("");
+        if (in==null) throw new SaveStore.Unusable("The folder does not answer");
+        List<String> names=new ArrayList<>();
+        for (SaveTree.Item i:in) names.add(i.name);
+        return SaveGuard.theirs(names);
+    }
+    /** A test build: the file made for an export is an older one the player chose to replace, or lies in the other app's folder. */
+    private String exportRefused(Uri uri) {
+        String id=DocumentsContract.getDocumentId(uri), name=null; long size=-1;
+        try (android.database.Cursor c=activity.getContentResolver().query(uri,new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_SIZE},null,null,null)) {
+            if (c!=null && c.moveToFirst()) { name=c.getString(0); size=c.isNull(1) ? 0 : c.getLong(1); }
+        }
+        if (name==null || size!=0 || name.startsWith(SaveGuard.THEIRS)) return "The test app does not write over a file. Choose a new name.";
+        int cut=id.lastIndexOf('/'), colon=id.indexOf(':');
+        File dir=cut<0 || colon<0 ? null : DocPath.volume(android.os.Environment.getExternalStorageDirectory(),id.substring(0,colon),cut<colon ? "" : id.substring(colon+1,cut));
+        return dir!=null && SaveGuard.theirs(dir) || SaveGuard.theirs(cut<0 ? id : id.substring(0,cut)) ? SaveGuard.WHY : null;
     }
     /** A folder that was picked and then not taken: the app needs no lasting access to it. */
     private void letGo(Uri uri) {
@@ -334,7 +357,7 @@ final class SaveScreen {
             case SavesPage.AUTOMATIC: thread.execute(() -> { keeper.setAutomatic(!keeper.automatic()); main.post(host::changed); }); break;
             case SavesPage.EXPORT:
                 start(EXPORT,new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
-                    .putExtra(Intent.EXTRA_TITLE,Title.NAME+"-saves-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmm",java.util.Locale.ROOT).format(new Date())+".zip"));
+                    .putExtra(Intent.EXTRA_TITLE,(UpdateSource.BESIDE ? SaveGuard.OURS : SaveGuard.THEIRS)+new java.text.SimpleDateFormat("yyyyMMdd-HHmm",java.util.Locale.ROOT).format(new Date())+".zip"));
                 break;
             case SavesPage.IMPORT:
                 Dress.show(new AlertDialog.Builder(activity).setTitle("Import saves")
@@ -435,6 +458,11 @@ final class SaveScreen {
         if (uri==null) return true;
         if (request==FOLDER) picked(uri);
         else if (request==EXPORT) thread.execute(() -> {
+            if (UpdateSource.BESIDE) {
+                String no;
+                try { no=exportRefused(uri); } catch (RuntimeException e) { no="That place does not answer."; }
+                if (no!=null) { tell("Export","The saves were not exported. "+no); return; } // nothing is deleted there either
+            }
             try (OutputStream out=activity.getContentResolver().openOutputStream(uri,"w")) {
                 if (out==null) throw new IOException("Cannot write that file");
                 keeper.export(out);

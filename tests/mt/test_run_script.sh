@@ -64,7 +64,7 @@ out=$(env -i PATH=/usr/bin:/bin FXD_FILES="$files" BB_GAME_DIR="$work/game" BB_U
 grep -qx 'multiplier=2' "$base/lsfg.state" || { echo "FAIL: multiplier"; exit 1; }
 grep -qx 'screen_hz=120' "$base/lsfg.state" || { echo "FAIL: screen_hz"; exit 1; }
 # the native output takes the screen's own shape whatever aspect_ratio says; a fixed size and screen_shape=0 stay 16:9
-for case in native:1:1240x1080:1240x1080 native:1:2400x1080:2400x1080 native:0:1240x1080:1920x1080 1280x720:1:1280x720:1280x720; do
+for case in native:1:1240x1080:1240x1080 native:1:2400x1080:2400x1080 native:0:1240x1080:1920x1080 1280x720:1:1280x720:1280x720 1600x900:1:1600x900:1600x900; do
     IFS=: read -r res shape surface want <<<"$case"
     sed "s/^output_res=.*/output_res=$res/; s/^screen_shape=.*/screen_shape=$shape/" tools/mt/app/metaphor.ini > "$base/metaphor.ini"
     out=$(env -i PATH=/usr/bin:/bin FXD_FILES="$files" BB_GAME_DIR="$work/game" BB_UPDATE_DIR="$work/update" BB_SCREEN_W=${surface%x*} \
@@ -98,7 +98,7 @@ for v in BB_UPSCALER=sgsr1 BB_UPSCALE_PRESET=2 BB_NATIVE_FG=1 BB_NATIVE_FG_LAYER
 hasnt '^BB_(NATIVE_FG_RULES|ARENA_READ|FRAME_GEN)='
 grep -qx native_fg=1 "$base/graphics.state" && grep -qx multiplier=0 "$base/lsfg.state" && grep -qx model=lsfg "$base/lsfg.state" || { echo "FAIL: Bloodframe beside Native FG"; exit 1; }
 # another value: a line of the text file (numbers only, known names only), then the environment, then bionic-local.sh
-printf '# by hand\r\nBB_NATIVE_FG_WORLD = 1\r\nBB_NATIVE_FG_LAYER=$(id)\nBB_NATIVE_FG_WORDS=0;id\nBB_ARENA_READ=1\nBB_AOT=7\n' > "$work/native-fg.txt"
+printf '# by hand, C:\\card\\new\r\nBB_NATIVE_FG_WORLD = 1\r\nBB_NATIVE_FG_LAYER=$(id)\nBB_NATIVE_FG_WORDS=0;id\nBB_ARENA_READ=1\nBB_AOT=7\n' > "$work/native-fg.txt"
 out=$(play); for v in BB_NATIVE_FG_WORLD=1 BB_NATIVE_FG_LAYER=1 BB_NATIVE_FG_WORDS=1 BB_ARENA_READ=1 "BB_AOT=$base/aot/libmtaot.so"; do has "$v"; done
 out=$(play BB_NATIVE_FG_WORLD=0); grep -qx BB_NATIVE_FG_WORLD=0 <<<"$out" || { echo "FAIL: the environment wins"; exit 1; }
 echo 'export BB_NATIVE_FG_WORLD=0 BB_NATIVE_FG_LAYER=0' > "$base/bionic-local.sh"

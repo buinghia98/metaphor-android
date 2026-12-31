@@ -102,6 +102,12 @@ final class GraphicsRule {
         return new int[]{Math.max(1,Math.min(w,fw)),Math.max(1,Math.min(h,fh))};
     }
 
+    /** Of those, what the Graphics page answers for: not Native FG, which the Bloodframe page asked about. */
+    static Set<String> onGraphicsPage(Set<String> pending) {
+        Set<String> out=new LinkedHashSet<>(pending);
+        out.remove(MODEL);
+        return out;
+    }
     static String button(Set<String> pending) { return pending.isEmpty() ? "Done" : "Apply & restart"; }
 
     /** The second line's mark of a side menu row whose page holds such a change, else null. */
@@ -150,8 +156,9 @@ final class GraphicsRule {
         b.append("native_fg=").append(generates ? 1 : 0).append('\n');
         if (running!=null && nativeFg(running)) {
             // What the start turned on for Native FG goes with it: another model or none is to look as without it. Back on, the
-            // lines are gone and the start's values hold again.
-            own.add("native_fg_world"); own.add("object_motion");
+            // lines are gone and the start's values hold again. While it stays on, a line by hand stays too.
+            boolean was=before!=null && ("\n"+before).contains("\nnative_fg=1\n");
+            if (!generates || !was) { own.add("native_fg_world"); own.add("object_motion"); }
             if (!generates) {
                 b.append("native_fg_world=0\n");
                 if (!"1".equals(ini.get("object_motion"))) b.append("object_motion=0\n");

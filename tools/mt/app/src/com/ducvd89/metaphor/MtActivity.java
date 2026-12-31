@@ -340,7 +340,7 @@ public final class MtActivity extends Activity {
     @Override public void startActivityForResult(Intent i,int code,Bundle options) { super.startActivityForResult(i,code,options); pause.ownScreen(true); }
 
     private void askDestination(List<File> pkgs,File folder) {
-        File proposed=new File(folder,"Metaphor unpacked");
+        File proposed=new File(folder,UpdateSource.BESIDE ? "Metaphor Test unpacked" : "Metaphor unpacked");
         Dress.show(new AlertDialog.Builder(this).setTitle("Unpack the PKGs")
             .setMessage(pkgs.size()+" PKG files. The game and the update are unpacked into\n\n"+proposed.getPath()
                 +"\n\nwhich needs about as much free space as the PKGs take. Add-ons go into the app's storage.\n"
@@ -350,6 +350,11 @@ public final class MtActivity extends Activity {
             .setNegativeButton("Cancel",null).create());
     }
     private void unpack(List<File> pkgs,File dest) {
+        // A test build does not replace what another app unpacked and may be running from.
+        if (UpdateSource.BESIDE && !dest.getName().equals("Metaphor Test unpacked") && (new File(dest,MtPkg.GAME_FOLDER).exists() || new File(dest,MtPkg.UPDATE_FOLDER).exists())) {
+            say("That folder holds an unpacked game already. Choose another, empty one."); refresh();
+            return;
+        }
         MtUnpackService.start(this,pkgs,dest);
         unpacking=true; say(""); refresh();
     }

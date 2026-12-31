@@ -265,13 +265,14 @@ final class FrameGenDialog {
                 changed.put("lsfg_model",model);
                 // The running game follows lsfg.state (libbbgpu reads it): no restart.
                 // Native FG: Bloodframe is off in it, and graphics.state turns the game library's own on.
-                boolean ok=settings.setAll(changed) && writeState(state,own ? 0 : m,flowScale,fast,fp16,own ? "lsfg" : model);
+                // Chosen in a game started without it, it waits: what runs now runs on until then (the start writes lsfg.state).
+                boolean ok=settings.setAll(changed), waits=ok && GraphicsRule.nativeWaits(settings.running,settings.read());
+                if (ok && !waits) ok=writeState(state,own ? 0 : m,flowScale,fast,fp16,own ? "lsfg" : model);
                 if (ok && !Title.PATCHES) settings.tellGame();
-                boolean waits=ok && GraphicsRule.nativeWaits(settings.running,settings.read());
                 if (own && m>0) {
                     String limits=GraphicsRule.nativeLimits(ini);
                     if (waits) Dress.show(new AlertDialog.Builder(activity).setTitle("Restart the game?")
-                        .setMessage("Native FG starts with the next start of the game. Unsaved progress is lost by a restart now."
+                        .setMessage("Native FG starts with the next start of the game; until then frame generation stays as it is. Unsaved progress is lost by a restart now."
                             +(limits.isEmpty() ? "" : "\n\n"+limits))
                         .setNegativeButton("Later",null).setPositiveButton("Restart",(d2,w2) -> settings.restartGame()).create());
                     else Toast.makeText(activity,!ok ? "Frame generation could not be saved" : limits.isEmpty() ? "Native FG 2× applied" : limits,Toast.LENGTH_LONG).show();

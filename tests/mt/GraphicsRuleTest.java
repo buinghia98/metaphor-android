@@ -34,6 +34,12 @@ public final class GraphicsRuleTest {
         // lines written by hand stay, the app's own are the app's, and never more than the game reads
         String hand=GraphicsRule.state(on,1920,1080,on,"upscaler=off\nnative_fg_layer=0\nnative_fg_view=7\nend=1\n");
         check(hand.contains("upscaler=sgsr1\n") && !hand.contains("upscaler=off") && hand.endsWith("native_fg_layer=0\nnative_fg_view=7\nend=1\n"),"by hand");
+        String world=GraphicsRule.state(on,1920,1080,on,"native_fg=1\nnative_fg_world=1\nobject_motion=0\nend=1\n");
+        check(world.endsWith("native_fg_world=1\nobject_motion=0\nend=1\n"),"by hand, while it is on");
+        check(GraphicsRule.state(lsfg,1920,1080,on,world).equals(left),"not when it is turned off");
+        // the Graphics page neither names nor makes the restart that Native FG waits for
+        check(GraphicsRule.onGraphicsPage(waits).isEmpty() && GraphicsRule.button(GraphicsRule.onGraphicsPage(waits)).equals("Done"),"the Graphics page");
+        check(GraphicsRule.onGraphicsPage(GraphicsRule.pending(lsfg,ini("lsfg_multiplier=2","lsfg_model=native","aspect_ratio=21:9"))).size()==1,"its own stay");
         StringBuilder much=new StringBuilder();
         for (int i=0;i<500;++i) much.append("key").append(i).append("=1\n");
         check(GraphicsRule.state(on,1920,1080,on,much.toString()).length()<2000 && GraphicsRule.state(on,1920,1080,on,much.toString()).endsWith("end=1\n"),"the size");
@@ -86,6 +92,7 @@ public final class GraphicsRuleTest {
         check(GraphicsRule.state(now,1920,1080).contains("upscaler=taau\n"),"the runtime's name");
         check(GraphicsRule.screen("native",1920,1080)[0]==1920 && GraphicsRule.screen("1280x720",1920,1080)[1]==720,"sizes");
         check(GraphicsRule.screen("2560x1440",2160,1080)[0]==2880,"the surface's shape");
+        check(java.util.Arrays.equals(GraphicsRule.screen("1600x900",3392,1908),new int[]{1600,900}) && java.util.Arrays.equals(GraphicsRule.screen("1600x900",1920,1080),new int[]{1600,900}),"900p");
         check(GraphicsRule.screen("junk",800,600)[0]==800 && GraphicsRule.screen(null,1920,1080)[1]==1080,"unknown");
         check(GraphicsRule.state(new LinkedHashMap<>(),1920,1080).contains("screen=1920x1080\n"),"the size in the file");
         // Anti-aliasing: the key aa wins, an older file has smaa=0/1 alone.

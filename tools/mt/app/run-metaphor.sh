@@ -430,7 +430,7 @@ if [ "$native_fg" = 1 ]; then
         ; do # (one more switch: one more NAME:value above)
         native_name=${native_pair%%:*}
         eval "native_value=\${$native_name:-}"
-        [ -n "$native_value" ] || native_value=$(echo "$native_text" | sed -n "s/^ *$native_name *= *\([0-9][0-9]*\) *$/\1/p" | tail -n 1)
+        [ -n "$native_value" ] || native_value=$(printf '%s\n' "$native_text" | sed -n "s/^ *$native_name *= *\([0-9][0-9]*\) *$/\1/p" | tail -n 1)
         [ -n "$native_value" ] || native_value=${native_pair#*:}
         [ -z "$native_value" ] || { export "$native_name=$native_value"; echo "Native FG: $native_name=$native_value"; }
     done

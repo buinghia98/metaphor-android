@@ -33,7 +33,7 @@ final class SettingsDialog {
     private static final String[] ASPECT_VALUES={"auto","4:3","16:10","16:9","21:9","32:9"};
     private static final double[] ASPECT_RATIOS={0,4/3.0,16/10.0,16/9.0,21/9.0,32/9.0};
     private static final int ASPECT_DEFAULT=0, OUTPUT_DEFAULT_HEIGHT=1080;
-    private static final int[] OUTPUT_HEIGHTS={360,480,540,720,1080,1440};
+    private static final int[] OUTPUT_HEIGHTS={360,480,540,720,900,1080,1440};
     private static final String[] PRESET_NAMES={"Native","Quality","Balanced","Performance","Ultra performance","Potato"};
     private static final double[] PRESET_SCALES={1.0,1.5,1.7,2.0,3.0,4.0};
     private static int scene(int v,int preset) { return Math.max(2,(int)Math.rint(v/PRESET_SCALES[preset]/2)*2); }
@@ -527,7 +527,7 @@ final class SettingsDialog {
         // The other title: a change is saved and told to the running game as it is made; a restart is asked for only
         // while something differs that the game reads at its start.
         final AlertDialog dialog=page.setNegativeButton("Later",null).setPositiveButton("Done",(d,w) -> {
-            if (!GraphicsRule.pending(running,read()).isEmpty()) restart.run();
+            if (!GraphicsRule.onGraphicsPage(GraphicsRule.pending(running,read())).isEmpty()) restart.run();
         }).create();
         final TextView[] heads={};
         final String[] keys={};
@@ -547,7 +547,7 @@ final class SettingsDialog {
                     }
                     else android.util.Log.e("Metaphor","settings: not saved");
                 }
-                java.util.Set<String> pending=GraphicsRule.pending(running,read());
+                java.util.Set<String> pending=GraphicsRule.onGraphicsPage(GraphicsRule.pending(running,read()));
                 for (int i=0;i<heads.length;++i) {
                     String text=pending.contains(keys[i]) ? names[i]+"  \u00b7  after a restart" : names[i];
                     if (!text.contentEquals(heads[i].getText())) heads[i].setText(text);

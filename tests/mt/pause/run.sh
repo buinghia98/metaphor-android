@@ -10,7 +10,7 @@ work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 s=tools/mt/app/src/com/ducvd89/metaphor
 javac -encoding utf-8 -d "$work" $s/GuideJson.java $s/GuideBook.java $s/GuideData.java $s/GuidePages.java $s/GuideArt.java $s/GuideShow.java \
-    $s/ButtonNames.java $s/MtPage.java $s/SavesPage.java $s/UpdatePage.java $s/SaveKeeper.java $s/SaveStore.java $s/SaveArchive.java $s/Title.java \
+    $s/ButtonNames.java $s/MtPage.java $s/SavesPage.java $s/UpdatePage.java $s/SaveKeeper.java $s/SaveGuard.java $s/SaveStore.java $s/SaveArchive.java $s/Title.java \
     tools/android/frontend/src/com/ducvd89/metaphor/{SafeWrite,SaveBackup}.java $s/Cheats.java $s/DebugPage.java tools/android/frontend/src/com/ducvd89/metaphor/CpuCores.java $s/MtLook.java $s/PauseLook.java $s/PauseState.java $s/HoldState.java tests/mt/menu/MenuTest.java tests/mt/pause/PauseTest.java
 # The pauser on a real process: its own native side, with stand-ins for two Android classes.
 javac -encoding utf-8 -d "$work/p" $(find tests/mt/pause/android -name '*.java' ! -name '._*') $s/GamePauser.java tests/mt/pause/PauserTest.java

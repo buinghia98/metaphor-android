@@ -79,7 +79,8 @@ At a start with it `run-metaphor.sh` also sets, unless something else says so:
 Another value: a line `BB_NATIVE_FG_WORLD=1` in `Metaphor/native-fg.txt` of shared storage (first line a comment; these names, also
 `BB_NATIVE_FG`, `_RULES`, `_UI`, `_FRAMES` and `BB_ARENA_READ`; numbers only), read at each start with Native FG chosen; or an `export` in
 `bionic-local.sh`, which wins. The log says each value taken ("Native FG: NAME=value"). Live, by hand: `native_fg_layer`,
-`native_fg_world` in `graphics.state`. **A new switch of the engine:** one more `NAME:value` in the script's list, its line here and in
+`native_fg_world` in `graphics.state`: they stay while Native FG is on; `native_fg_world` and `object_motion` go when it is turned off in
+the app. **A new switch of the engine:** one more `NAME:value` in the script's list, its line here and in
 `tests/mt/test_run_script.sh`.
 
 What does not apply with other settings is said on the page (`GraphicsRule.nativeLimits`): without an upscaler (or TAA) nothing is

@@ -27,6 +27,11 @@ an earlier version (preference `saveFolder`, never read as a save folder), else 
 With a save folder (`ownFolder`, `ownFolderName`) both go there: the saves as plain files in `savedata/`, the backups as
 zips beside it. Folders left behind are remembered (`backupFoldersBefore`), so Restore lists their backups too.
 
+**A test build beside the other app** (`MT_APP_ID`, `UpdateSource.BESIDE`) reads that app's backups and never writes in a folder that
+holds its backups or saves: `SaveGuard` refuses such a folder when it is chosen (also one inside it), and again before every backup and
+every copy into a save folder. Its own files have other names: `Metaphor Test saves`, `Metaphor-Test-saves-*.zip`, `savedata-test/`,
+`Metaphor Test unpacked`. A restored backup of the other app does not hand over its line. (tests/mt/saves/BesideTest)
+
 ### The save folder (`SaveFolder` rules, `SaveTree` paths, `SaveSafTree` the chooser's grant; from the owner's P3R port)
 - The game always saves in the app. 4 still seconds after a save the changed files are put into `<folder>/savedata/`, each
   under `.metaphor-new` first, then renamed; last `savedata/files.txt` (time, size, SHA-256, path). A set that does not

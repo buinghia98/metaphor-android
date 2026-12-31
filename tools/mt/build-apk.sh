@@ -165,7 +165,7 @@ shared=(FsUtil SafeWrite MiniJson Sfo NativeCpu AotBuild AotBuildService RecompA
     DriverManager AutoDriver BundledDrivers GpuFamily SaveBackup DocPath Dress)
 sources=(); for c in "${shared[@]}"; do sources+=("$src/$c.java"); done
 sources+=("$mt/Title.java" "$mt/MtDump.java" "$mt/MtPkg.java" "$mt/OldFolder.java" "$mt/CpuGroup.java" "$mt/Cheats.java" "$mt/DebugPage.java" "$mt/MtIme.java" "$mt/MtKeyboard.java" "$mt/MtAsk.java" "$mt/MtNotice.java" "$mt/PauseState.java" "$mt/GamePauser.java" "$mt/PauseLook.java" "$mt/GamePause.java" "$mt/HoldState.java" "$mt/MtHoldService.java" "$mt/MtUnpackService.java" "$mt/MtActivity.java" "$mt/ButtonNames.java")
-sources+=("$mt/SaveStore.java" "$mt/SaveArchive.java" "$mt/SaveKeeper.java" "$mt/SaveSafStore.java" "$mt/SaveTree.java" "$mt/SaveSafTree.java" "$mt/SaveFolder.java" "$mt/SavesPage.java" "$mt/SaveScreen.java")
+sources+=("$mt/SaveStore.java" "$mt/SaveArchive.java" "$mt/SaveKeeper.java" "$mt/SaveGuard.java" "$mt/SaveSafStore.java" "$mt/SaveTree.java" "$mt/SaveSafTree.java" "$mt/SaveFolder.java" "$mt/SavesPage.java" "$mt/SaveScreen.java")
 sources+=("$mt/UpdateProblem.java" "$mt/UpdateRules.java" "$mt/UpdateDownload.java" "$mt/UpdateNet.java" "$mt/UpdatePage.java" "$mt/Updates.java" "$mt/UpdateReceiver.java")
 printf 'package com.ducvd89.metaphor;\n/** Made by tools/mt/build-apk.sh. */\nfinal class UpdateSource {\n    private UpdateSource() {}\n    static final String REPO="%s";\n    /** A test build that stands beside the other app (MT_APP_ID). */\n    static final boolean BESIDE=%s;\n}\n' "$update_repo" "$beside" > "$out/UpdateSource.java"
 sources+=("$out/UpdateSource.java")
