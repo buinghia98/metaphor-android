@@ -70,7 +70,7 @@ At a start with it `run-metaphor.sh` also sets, unless something else says so:
 | variable | value | |
 |---|---|---|
 | `BB_NATIVE_FG_LAYER` | 1 | the interface in a layer of its own |
-| `BB_NATIVE_FG_WORLD` | 2 | speech bubbles and floating words in theirs; 2: four samples a pixel, 1: one, 0: in the scene |
+| `BB_NATIVE_FG_WORLD` | 2 | speech bubbles and floating words in theirs; 2: four samples a pixel, in every mode, after the upscale too (about 1 ms more there), 1: one, 0: in the scene |
 | `BB_NATIVE_FG_WORLD_MOVE` | (1) | that layer in the generated frame: each word drawn once more half-way between its last place and this one; 0: where the real frame has it (it then steps at half the shown rate). Live by hand `native_fg_world_move`; 2 also writes the places into the log |
 | `BB_NATIVE_FG_WORDS` | 1 | with WORLD 0: words move by their own depth |
 | `BB_NATIVE_FG_FIGURE` | 1 | figures that move by themselves kept apart from what is behind them; live by hand `native_fg_figure` |
@@ -93,5 +93,5 @@ upscaler, depth and motion for Native FG at 1920x1080, taken after SMAA"; every 
 
 What does not apply with other settings is said on the page (`GraphicsRule.nativeLimits`): the layer for bubbles and words needs a 16:9
 picture, and with GSR 1 a preset below native at 1080p or more. With FSR 3.1, GSR 2, TAAU and TAA the words are drawn after the upscale
-and go into the layer there ("after the upscale" in the log); only FSR 3.1 at 1080p was tried on a device. When Native FG is turned off in a running game, `graphics.state` also turns off the words' layer and the figures' motion;
+and go into the layer there ("after the upscale" in the log); tried on a device: FSR 3.1 at 1080p and 900p; GSR 2, TAAU and TAA at 1080p. When Native FG is turned off in a running game, `graphics.state` also turns off the words' layer and the figures' motion;
 their work at the game's start stays until the next one.
