@@ -11,6 +11,8 @@
 
 #include "video_core/bb_odd.h"
 #include "bbport_live.h"
+#include "bb_order_probe.h"
+#include "bb_film_order.h"
 #include "bbport_toggles.h"
 #include "bbport_free_check.h"
 #include "bbport_gc_budget.h"
@@ -291,6 +293,12 @@ bool TextureCache::ReadsAreSafe(VAddr addr, u64 size) const {
     return true;
 }
 
+/// PORT-PAD3: a large plane of one channel, in rows, that the game fills again and again: a film's.
+static bool FilmPlane(const Image& image) {
+    return image.info.pixel_format == vk::Format::eR8Unorm && image.info.size.width >= 1280 && !image.info.props.is_tiled &&
+           image.source_uploads >= 3 && !title_is_bloodborne();
+}
+
 // The game's bytes the image is uploaded from now (its pages are watched already: a write after this is noticed).
 void TextureCache::NoteSource(Image& image) {
     const VAddr begin = image.info.guest_address, end = begin + image.info.guest_size;
@@ -448,6 +456,9 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
         if (image.Overlaps(addr, size)) {
             // Modified region overlaps image, so the image was definitely accessed by this fault.
             // Untrack the image, so that the range is unprotected and the guest can write freely.
+            if (image.info.pixel_format == vk::Format::eR8Unorm && image.info.size.width == 1920 && BbOrder::Logging()) {
+                BbOrder::Keep(image.info.guest_address);
+            }
             image.SetFlags(ImageFlagBits::CpuDirty);
             PageManager::NoteImageFault(image.info.guest_address, image.info.guest_size,
                                         image.info.size.width, image.info.size.height,
@@ -1254,6 +1265,12 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
                                      bool refresh) {
     Image& image = slot_images[image_id];
     WatchImage(image, refresh ? "texture (refresh)" : "texture (no refresh)");
+    if (FilmPlane(image)) {
+        BbFilm::Drawn(image.source_frame);
+    }
+    if (image.info.pixel_format == vk::Format::eR8Unorm && image.info.size.width == 1920 && BbOrder::Logging()) {
+        BbOrder::Line("bind %llx flags %x", (unsigned long long)image.info.guest_address, u32(image.flags));
+    }
     if (desc.type == BindingType::Storage) {
         if (homes_count.load(std::memory_order_relaxed) != 0) {
             TexHomeRehydrateImage(image_id, BbTexHome::ByGpuWrite);
@@ -1440,6 +1457,16 @@ void TextureCache::RefreshImage(Image& image) {
     }
     BbStats::image_upload_bytes.fetch_add(image.info.guest_size, std::memory_order_relaxed);
     NoteSource(image);
+    if (FilmPlane(image)) {
+        BbFilm::Filled(image.source_frame);
+    }
+    if (image.info.guest_size >= 200000 && BbOrder::Logging()) {
+        BbOrder::Line("upload %llx %ux%u f%u t%u size %u hash %016llx tick %llu flags %x", (unsigned long long)image.info.guest_address,
+                      image.info.size.width, image.info.size.height, u32(image.info.pixel_format), u32(image.info.tile_mode),
+                      u32(image.info.guest_size),
+                      (unsigned long long)XXH3_64bits(std::bit_cast<const u8*>(image.info.guest_address), image.info.guest_size),
+                      (unsigned long long)scheduler.CurrentTick(), u32(image.flags));
+    }
     boost::container::small_vector<vk::BufferImageCopy, 14> image_copies;
     for (u32 m = 0; m < num_mips; m++) {
         const u32 width = std::max(image.info.size.width >> m, 1u);

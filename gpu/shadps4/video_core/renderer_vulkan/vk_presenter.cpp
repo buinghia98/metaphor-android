@@ -21,6 +21,7 @@
 #include "video_core/renderer_vulkan/vk_frame_latency.h"
 #ifdef __ANDROID__
 #include "bb_framegen_scene.h"
+#include "bb_film_order.h"
 #endif
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "core/libraries/avplayer/avplayer.h"
@@ -607,7 +608,18 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // PORT-PAD3 Native FG: recorded after the real frame, which it is made from, in a submission of its own: the real
     // one does not wait for it. Not counted as a frame of the game.
     u64 last_tick = frame->ready_tick;
-    if (NativeFg* const native = rasterizer->GetNativeFg(); native && NativeFg::Wanted()) {
+    {
+        const u32 limit = EmulatorSettings.GetFrameLimit();
+        const auto seen = BbFilm::Next(BbStats::frame_number.load(std::memory_order_relaxed), limit ? int(1000000 / limit) : 0);
+        frame->stale = seen.stale;
+    }
+    if (BbOrder::Logging()) {
+        BbOrder::Drain();
+        BbOrder::Line("flip slot %u address %llx upscaled %d tick %llu stale %d", u32(frame->id), (unsigned long long)cpu_address,
+                      int(upscaled), (unsigned long long)frame->ready_tick, int(frame->stale));
+    }
+    if (NativeFg* const native = rasterizer->GetNativeFg();
+        native && NativeFg::Wanted() && !(lsfg_paused_shared.load() && (BbOrder::Test() & BbOrder::NoGenerate))) {
         Frame* const gen = GetRenderFrame();
         bool recorded = false;
         const bool same = gen->width == frame->width && gen->height == frame->height;
@@ -784,6 +796,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // bbport: a change of the app's Lossless Scaling settings applies here, between two frames.
     PollNativeFg();
     PollLsfgState();
+    if (const int test = BbOrder::Test(); std::exchange(order_test, test) != test) { // PORT-PAD3 diagnosis
+        ApplyLsfgOutputMode();
+    }
 #endif
     // bbport: BB_LSFG_LATENCY (vk_frame_latency.h): a game frame's steps from here on.
     const u64 latency_id = is_game_frame && !is_reusing_frame ? frame->latency_id : 0;
@@ -880,7 +895,28 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     }
 }
 
-bool Presenter::SubmitToSwapchain(const PresentSource& source) {
+bool Presenter::SubmitToSwapchain(const PresentSource& given) {
+    PresentSource source = given;
+    if (source.frame) { // PORT-PAD3 diagnosis: a fault made on purpose (vk_order_probe.h)
+        static std::array<PresentSource, 2> before{};
+        if (order_probe.Faulty() && before[0].image && before[0].width == source.width) {
+            source.image = before[0].image;
+        }
+        before = {before[1], given};
+        // PORT-PAD3: never an older picture of a film after a newer one. The last frame's image is given back, but the
+        // pool goes round: it is not drawn into again for the two frames this may last.
+        if (source.frame->stale && BbFilm::On(BbFilm::Hold) && film_last.image && film_last.width == source.width &&
+            film_last.height == source.height && film_held_row < 2) {
+            source.image = film_last.image;
+            ++film_held_row;
+            if (const u32 n = ++film_held; n <= 5 || n % 100 == 0) {
+                std::printf("Film: an older picture was not shown (%u so far)\n", n);
+            }
+        } else {
+            film_last = given;
+            film_held_row = 0;
+        }
+    }
     PresentTrace("acquire");
     if (!swapchain.AcquireNextImage()) {
         {
@@ -975,10 +1011,13 @@ bool Presenter::SubmitToSwapchain(const PresentSource& source) {
         };
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer,
                                vk::DependencyFlagBits::eByRegion, clear_done, {}, {});
+        order_probe.Take(instance, scheduler, cmdbuf, source.image, source.width, source.height, frame ? int(frame->id) : -1,
+                         swapchain.CurrentIndex()); // (nothing unless asked for)
         cmdbuf.blitImage(source.image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
                          vk::ImageLayout::eTransferDstOptimal,
                          MakeImageBlitFit(source.width, source.height, extent.width, extent.height),
                          vk::Filter::eLinear);
+        order_probe.Stamp(cmdbuf, swapchain_image);
         // bbport: the settings menu / FPS counter over the frame, at display resolution.
         BbGameMenu::Poll(); // the port's pages in the game's System menu
         const bool overlay = BbOverlay::Visible();
@@ -1091,6 +1130,7 @@ BbFramegen::Decision Presenter::PaceLsfg() {
                               .count();
     // A movie: the port's AvPlayer (lsfg_paused, PollLsfgState) or CRI movie data being read.
     const bool movie = lsfg_paused || BbFramegen::MoviePlaying();
+    lsfg_paused_shared = movie;
     if (movie != lsfg_movie) {
         lsfg_movie = movie;
         std::printf(movie ? "LSFG: paused while a movie plays\n" : "LSFG: resumed (the movie ended)\n");
@@ -1418,6 +1458,7 @@ Frame* Presenter::GetRenderFrame(bool capped) {
         // Take the frame from the queue
         frame = free_queue.front();
         free_queue.pop();
+        frame->stale = false; // PORT-PAD3
     }
 
     const vk::Device device = instance.GetDevice();

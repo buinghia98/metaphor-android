@@ -23,6 +23,7 @@
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
+#include "video_core/renderer_vulkan/vk_order_probe.h"
 #include "video_core/texture_cache/texture_cache.h"
 
 namespace Frontend {
@@ -48,6 +49,7 @@ struct Frame {
     u8 id{};
     u64 native_tick{};  ///< PORT-PAD3 Native FG: the draw scheduler's last work with this image
     Frame* generated{}; ///< PORT-PAD3 Native FG: the frame to show before this one, owned by it
+    bool stale{};       ///< PORT-PAD3: a film's frame with an older picture than the one before (bb_film_order.h)
     u64 latency_id{}; ///< bbport: BB_LSFG_LATENCY record of the game frame (vk_frame_latency.h), 0: none
 };
 
@@ -137,7 +139,7 @@ private:
     };
     /// Acquires a swapchain buffer (it becomes the current one), records the blit of the source into
     /// it plus the overlay and queues it; false when there is no buffer (the frame is skipped).
-    bool SubmitToSwapchain(const PresentSource& source);
+    bool SubmitToSwapchain(const PresentSource& given);
     /// Hands the current swapchain buffer to the app.
     bool SendToApp();
 #ifdef __ANDROID__
@@ -209,6 +211,7 @@ private:
     bool native_cycle = true; ///< PORT-PAD3: real frames keep their place between generated ones
     BbFramegen::Guard lsfg_guard;
     bool lsfg_generating = false; ///< the last real frame had generated ones (frames_cap holds then)
+    std::atomic<bool> lsfg_paused_shared{false}; ///< PORT-PAD3 diagnosis: a movie, for PrepareFrame's thread
     bool lsfg_movie = false;      ///< a movie streamed at the last real frame
     double lsfg_last_hand_ms = 0; ///< when a frame was last handed to the app
     double native_due_ms = 0;     ///< PORT-PAD3 Native FG: when the last frame was to be handed over
@@ -228,6 +231,10 @@ private:
     std::condition_variable free_cv;
     std::condition_variable_any frame_cv;
     std::vector<VAddr> vo_buffers_addr;
+    PresentSource film_last{}; ///< PORT-PAD3: the last frame shown that was not stale
+    u32 film_held = 0, film_held_row = 0;
+    OrderProbe order_probe; ///< PORT-PAD3 diagnosis
+    int order_test = 0;     ///< its bits as last followed
     u64 last_present_tick{}; ///< bbport: present_scheduler tick of the last SubmitToSwapchain
     /// bbport: with Lossless Scaling frame generation, the most game frames out at once (taken by
     /// PrepareFrame, not yet presented); 0: no bound but the pool (BB_LSFG_FRAMES, Lsfg::FramesCap).

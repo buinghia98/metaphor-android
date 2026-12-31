@@ -15,6 +15,7 @@
 #include <fmt/format.h>
 #include <dirent.h>
 #include <unistd.h>
+#include "bb_film_order.h"
 #include "bbport_timeline.h"
 #include "common/assert.h"
 #include "bbport_tex_home.h"
@@ -1341,6 +1342,10 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             const auto request = receive_request();
             if (request) {
                 slots.Took(now);
+                if (const int us = BbFilm::TakeShift()) { // PORT-PAD3
+                    slots.next += std::chrono::microseconds(us);
+                    std::printf("Film: the game's frames moved by %.1f ms\n", us / 1000.0);
+                }
             }
             if (!request) {
                 if (timer->GetTotalWait().count() < 0) { // Dont draw too fast
@@ -1402,6 +1407,10 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             const auto request = receive_request();
             if (request) {
                 slots.Took(now);
+                if (const int us = BbFilm::TakeShift()) { // PORT-PAD3
+                    slots.next += std::chrono::microseconds(us);
+                    std::printf("Film: the game's frames moved by %.1f ms\n", us / 1000.0);
+                }
                 Flip(request);
                 FRAME_END;
             }

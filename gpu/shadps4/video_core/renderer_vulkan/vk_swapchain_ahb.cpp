@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include "bbport_live.h"
 #include "bb_lsfg_state.h"
+#include "bb_order_probe.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "imgui/renderer/imgui_core.h"
@@ -35,11 +36,19 @@ u32 BufferCount(u32 lsfg_multiplier) {
             return static_cast<u32>(count);
         }
     }
+    if (BbOrder::Test() & BbOrder::FourBuffers) {
+        return 4;
+    }
     if (lsfg_multiplier >= 2 && lsfg_multiplier <= 4) {
         return lsfg_multiplier + 3;
     }
     // A paced frame waits in the app for its refresh, a period and more: one buffer more.
     return BbPresent::Client::WantedPace(1) > 0 ? 4 : 3;
+}
+
+/// Frames in a row, each for a refresh: with VSync, and while frames are generated.
+bool Fifo(u32 lsfg_multiplier) {
+    return BbPresent::Client::VsyncRequested() || (lsfg_multiplier >= 2 && !(BbOrder::Test() & BbOrder::NoFifo));
 }
 
 /// Waits (up to timeout_ms) for a sync file to signal. True when signaled.
@@ -74,7 +83,7 @@ Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& windo
     if (BbPresent::Client::Configured()) {
         client.SetPace(BbPresent::Client::WantedPace(lsfg_multiplier));
         if (!client.Connect(window.GetWidth(), window.GetHeight(), AhbFormat, image_count,
-                            BbPresent::Client::VsyncRequested() || lsfg_multiplier >= 2)) {
+                            Fifo(lsfg_multiplier))) {
             std::printf("Present: no connection to the app: frames are rendered but not shown\n");
         }
     } else {
@@ -268,7 +277,7 @@ void Swapchain::SetPicturesPerFrame(u32 now) {
 void Swapchain::SetFrameGeneration(u32 lsfg_multiplier) {
     multiplier = pictures = lsfg_multiplier;
     if (client.Connected() &&
-        !client.SetFifo(BbPresent::Client::VsyncRequested() || lsfg_multiplier >= 2)) {
+        !client.SetFifo(Fifo(lsfg_multiplier))) {
         PeerGone();
     }
     if (client.Connected() && !client.SetPace(BbPresent::Client::WantedPace(lsfg_multiplier))) {
@@ -436,13 +445,16 @@ bool Swapchain::Present() {
     // The frame limit or VSync changed while the game runs (bbport_live.h): the app is told.
     if (const u32 now = BbLive::revision.load(std::memory_order_acquire); now != live_revision) {
         live_revision = now;
-        if (client.Connected() && (!client.SetFifo(BbPresent::Client::VsyncRequested() || multiplier >= 2) ||
+        if (client.Connected() && (!client.SetFifo(Fifo(multiplier)) ||
                                    !client.SetPace(BbPresent::Client::WantedPace(pictures)))) {
             PeerGone();
         }
     }
     const int fence_fd = ExportPresentReady();
     ++frame_counter;
+    if (BbOrder::Logging()) {
+        BbOrder::Line("handed frame %llu buffer %u", (unsigned long long)frame_counter, image_index);
+    }
     if (client.Connected()) {
         if (!client.SendFrame(generation, image_index, frame_counter, width, height, fence_fd)) {
             PeerGone();
