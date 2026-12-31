@@ -18,11 +18,15 @@
 #include <vk_mem_alloc.h>
 
 #include "bbport_live.h"
+#include "shader_recompiler/runtime_info.h"
 #include "video_core/host_shaders/nfg_atom_comp.h"
+#include "video_core/host_shaders/nfg_bare_comp.h"
 #include "video_core/host_shaders/nfg_compose_comp.h"
 #include "video_core/host_shaders/nfg_fill_comp.h"
+#include "video_core/host_shaders/nfg_layers_comp.h"
 #include "video_core/host_shaders/nfg_op_comp.h"
 #include "video_core/host_shaders/nfg_resolve_comp.h"
+#include "video_core/host_shaders/nfg_resolve_layers_comp.h"
 #include "video_core/host_shaders/nfg_snap_comp.h"
 #include "video_core/host_shaders/nfg_splat_comp.h"
 #include "video_core/host_shaders/nfg_static_comp.h"
@@ -39,6 +43,7 @@ namespace Vulkan {
 namespace {
 
 std::atomic<bool> feeding{false}, generating{false};
+std::atomic<bool> layers_live{false};
 std::atomic<int> view_now{0};
 
 /// The passes that lay effects or the anti-aliased scene over the picture: the interface comes after the last.
@@ -50,7 +55,21 @@ constexpr u32 GameWidth = 1920, GameHeight = 1080;
 enum Rule : int { Static = 1, StaticDepth = 2, BothFar = 4, BothU = 8, OneSpill = 16, Soft = 32 };
 constexpr int DefaultRules = Static | StaticDepth | BothFar | BothU | Soft;
 /// graphics.state native_fg_view. 1 to 5 are the resolve shader's own.
-enum View : int { Sides = 1, Vectors = 2, Edges = 3, NoInterface = 4, Layer = 5, OnlyGenerated = 7, RepeatReal = 8 };
+enum View : int { Sides = 1, Vectors = 2, Edges = 3, NoInterface = 4, Layer = 5, OnlyGenerated = 7, RepeatReal = 8,
+    // With the interface as a layer: the real frame's error, the layer's colour, what it lets through, the frame put together
+    // from the layers, what the tint lets through.
+    LayerError = 9, LayerColor = 10, LayerThrough = 11, LayerFrame = 12, LayerTint = 13 };
+/// graphics.state native_fg_layer, BB_NATIVE_FG_LAYER (bbport_live.h).
+enum Layers : int { LayersOff = 0, LayersUsed = 1, LayersFilled = 2, LayersCompared = 3, LayersUsedCompared = 4 };
+/// The tint is a smooth gradient: a quarter of the picture a side.
+constexpr u32 TintWidth = GameWidth / 4, TintHeight = GameHeight / 4;
+/// The layers stay ready this many frames after the last one with a scene.
+constexpr u64 LayerLinger = 8;
+/// Frames in a row whose layer does not hold, after which the interface is cut out of the frame as without layers, and
+/// frames without a fault until the layer is tried again.
+constexpr u32 LayerFaults = 8, LayerRest = 120;
+/// Share of pixels off by more than four codes that makes a frame's layer doubtful.
+constexpr double LayerDoubt = 0.01;
 
 int EnvInt(const char* name, int fallback) {
     const char* value = std::getenv(name);
@@ -63,11 +82,13 @@ int Choice(const std::atomic<int>& live, int started) {
 }
 
 enum Why : u32 {
-    Made, Paused, NoScene, NoVectors, NoLast, Cut, Gap, NoPicture, PictureChanged, Covered, Unsure, BadFormat, WhyCount
+    Made, Paused, NoScene, NoVectors, NoLast, Cut, Gap, NoPicture, PictureChanged, Covered, Unsure, BadFormat, LayerUnknown,
+    LayerLate, WhyCount
 };
 constexpr std::array<const char*, WhyCount> WhyName{
     "generated", "paused by the pacer", "no scene", "no vectors", "no last frame", "cut", "gap",
-    "no picture without interface", "picture changed", "interface over the whole picture", "interface not certain", "format"};
+    "no picture without interface", "picture changed", "interface over the whole picture", "interface not certain", "format",
+    "a draw no layer holds", "layer not from the start"};
 /// PORT-PAD3: above this share the interface is a fade, a tint or a menu over everything: the generated frame would only
 /// repeat the real one. Known some frames late; the picture is still taken apart, to see when it ends.
 constexpr double CoveredShare = 0.75;
@@ -85,6 +106,9 @@ struct FillPush { s32 iw, ih, iters; u32 flags, imask; };
 struct StaticPush { s32 W, H, iw, ih, hw, hh; float t, mvx, mvy, ratio, kx, ky, sx, sy; u32 flags; };
 struct ResolvePush { s32 W, H, iw, ih; float t, mvx, mvy, ratio, tol, feather, ew, eh; u32 flags; };
 struct SnapPush { s32 W, H; float c; };
+struct BarePush { s32 W, H; };
+struct LayersPush { s32 W, H, each; float c; u32 parts, off, view; };
+struct ResolveLayersPush { ResolvePush plain; float curve; u32 parts; };
 struct ComposePush { s32 W, H; float c; u32 flags, off; float thr; };
 static_assert(sizeof(OpPush) == 20 && sizeof(SplatPush) == 40 && sizeof(FillPush) == 20 &&
               sizeof(StaticPush) == 60 && sizeof(ResolvePush) == 52 && sizeof(ComposePush) == 24);
@@ -109,8 +133,8 @@ struct Bind {
 } // namespace
 
 struct NativeFg::Impl {
-    static constexpr u32 StatSlices = 8, StatWords = 8;
-    static constexpr u32 TimeSlices = 8, TimeMarks = 8;
+    static constexpr u32 StatSlices = 8, StatWords = 24, LayerStats = 8; // (compose's, then the layers')
+    static constexpr u32 TimeSlices = 8, TimeMarks = 16;
     using Clock = std::chrono::steady_clock;
 
     const Instance& instance;
@@ -138,17 +162,20 @@ struct NativeFg::Impl {
     struct Slot {
         Picture z, dz, v, e, df; ///< render size: depth, dilated depth and vectors, edge distance, dither region
         Picture pre;             ///< display size: the frame without interface
+        Picture bare;            ///< 1920x1080, with layers: the picture before the tint, sRGB code of 10 bits
+        u64 bare_of = 0;
         u64 scene_of = 0, pre_of = 0, whole_of = 0, no_vectors_of = 0;
         float curve = 0.0f; ///< `pre` was made with it
         bool cut = true;
     };
 
-    Pass op, splat, fill, statics, resolve, snap, compose, atom;
+    Pass op, splat, fill, statics, resolve, snap, compose, atom, bare, check, resolve_layers;
     vk::UniqueSampler nearest, linear;
     std::array<Slot, 2> slots;
     Picture key, pick;          ///< render size
     Picture layer, gen, s1, sw; ///< display size, the static weights a quarter of it a side
     Picture unused;
+    Picture over, tint[2];      ///< the interface's layer; the tint over black and over white
     HostBuffer stats;
     std::vector<vk::Image> fresh; ///< made and still to be brought to General
     u32 width = 0, height = 0, out_width = 0, out_height = 0;
@@ -166,6 +193,24 @@ struct NativeFg::Impl {
     bool missed = false; ///< an interface draw came whose picture could not be taken
     double cover = 0.0; ///< the interface's share, of the last frame measured
     float curve = 1.0f; ///< the exponent before the sRGB coding, until it is measured
+
+    // The interface as a layer. `level` and `building` change between frames only.
+    struct Laying {
+        u64 begun = 0;            ///< the frame whose layer it is
+        u32 fills = 0, tints = 0; ///< draws into the layer, tints under it
+        bool unknown = false, late = false, tint_now = false, tell = false;
+    } lay;
+    int level = 0;
+    bool building = false;
+    u64 last_scene = 0, rest_until = 0;
+    u32 fault_run = 0, doubt_run = 0, unknown_told = 0;
+    u32 laid_frames = 0, laid_fills = 0, laid_tints = 0, rests = 0;
+    u32 checked = 0;
+    double off0_sum = 0.0, off1_sum = 0.0, off1_max = 0.0, off4_max = 0.0;
+    u32 worst = 0;
+    std::array<u8, StatSlices> stat_has{}; ///< 1 compose's numbers, 2 the layers'
+    u64 stat_of = 0;
+    u32 stat_slice = 0;
 
     std::array<u64, StatSlices> stat_tick{};
     u32 stat_next = 0;
@@ -193,6 +238,7 @@ struct NativeFg::Impl {
     const int rules_started = EnvInt("BB_NATIVE_FG_RULES", DefaultRules);
     const int view_started = EnvInt("BB_NATIVE_FG_VIEW", 0);
     const int interface_started = EnvInt("BB_NATIVE_FG_UI", 1);
+    const int layer_started = EnvInt("BB_NATIVE_FG_LAYER", 0);
     const bool log_order = EnvInt("BB_NATIVE_FG_LOG", 0) != 0;
     const bool timed = EnvInt("BB_NATIVE_FG_TIMES", 0) != 0;
 
@@ -246,7 +292,7 @@ struct NativeFg::Impl {
         return pass;
     }
 
-    void Make(Picture& p, vk::Format format, u32 w, u32 h) {
+    void Make(Picture& p, vk::Format format, u32 w, u32 h, bool drawn = false) {
         p.view.reset();
         p.image = VideoCore::UniqueImage(device, instance.GetAllocator());
         p.image.Create(vk::ImageCreateInfo{
@@ -257,8 +303,8 @@ struct NativeFg::Impl {
             .arrayLayers = 1,
             .samples = vk::SampleCountFlagBits::e1,
             .tiling = vk::ImageTiling::eOptimal,
-            .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
-                     vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst,
+            .usage = (drawn ? vk::ImageUsageFlagBits::eColorAttachment : vk::ImageUsageFlagBits::eStorage) |
+                     vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst,
             .initialLayout = vk::ImageLayout::eUndefined,
         });
         p.view = Check(device.createImageViewUnique({
@@ -313,6 +359,10 @@ struct NativeFg::Impl {
         snap = MakePass(NFG_SNAP_COMP, {D, I}, sizeof(SnapPush));
         compose = MakePass(NFG_COMPOSE_COMP, {D, D, I, I, B}, sizeof(ComposePush));
         atom = MakePass(NFG_ATOM_COMP, {I}, 0);
+        bare = MakePass(NFG_BARE_COMP, {D, I}, sizeof(BarePush));
+        check = MakePass(NFG_LAYERS_COMP, {D, D, D, D, L, L, I, B}, sizeof(LayersPush));
+        resolve_layers = MakePass(NFG_RESOLVE_LAYERS_COMP, {L, L, I, I, I, L, L, D, I, B, L, L, B, L, I, I},
+                                  sizeof(ResolveLayersPush));
         // The statistics, and at the end the atomics test's 64x64 words.
         const VkBufferCreateInfo info{
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -438,6 +488,18 @@ struct NativeFg::Impl {
         std::printf("Native FG: display %ux%u, %.0f MB\n", w, h, double(bytes) / 1048576.0);
     }
 
+    void EnsureLayers() {
+        if (over.view) return;
+        scheduler.EndRendering();
+        bytes = 0;
+        for (auto& s : slots) Make(s.bare, vk::Format::eA2B10G10R10UnormPack32, GameWidth, GameHeight);
+        Make(over, vk::Format::eR16G16B16A16Sfloat, GameWidth, GameHeight, true);
+        for (auto& t : tint) Make(t, vk::Format::eR16G16B16A16Sfloat, TintWidth, TintHeight, true);
+        Settle();
+        std::printf("Native FG: the interface's layers %ux%u, tint %ux%u, %.0f MB\n", GameWidth, GameHeight, TintWidth,
+                    TintHeight, double(bytes) / 1048576.0);
+    }
+
     // ---- recording -------------------------------------------------------------------------------
 
     void Dispatch(vk::CommandBuffer cmd, const Pass& pass, std::initializer_list<Bind> binds, const void* push,
@@ -470,7 +532,8 @@ struct NativeFg::Impl {
     }
 
     /// BB_NATIVE_FG_TIMES=1. Marks: 0-1 the scene's pass, 2-3 the picture without interface, 4-5 the interface
-    /// apart, 5-6 generated, 6-7 copied. Every one follows a barrier.
+    /// apart, 5-6 generated, 6-7 copied, 8-9 the picture before the tint and the layer emptied, 12-13 the
+    /// layers compared (the tint's pair is a pass of its own size in perf.log). Every one follows a barrier.
     void Mark(vk::CommandBuffer cmd, u32 slice, u32 mark) const {
         if (times) {
             cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, *times, slice * TimeMarks + mark);
@@ -492,7 +555,7 @@ struct NativeFg::Impl {
                                              2 * sizeof(u64),
                                              vk::QueryResultFlagBits::e64 |
                                                  vk::QueryResultFlagBits::eWithAvailability);
-            for (const auto [from, to] : {std::pair{0u, 1u}, {2u, 3u}, {4u, 5u}, {5u, 6u}, {6u, 7u}}) {
+            for (const auto [from, to] : {std::pair{0u, 1u}, {2u, 3u}, {4u, 5u}, {5u, 6u}, {6u, 7u}, {8u, 9u}, {12u, 13u}}) {
                 if ((mask >> to & 1) && (mask >> from & 1) && data[2 * to + 1] && data[2 * from + 1]) {
                     time_sum[to] += double(data[2 * to] - data[2 * from]) * period_ms;
                     ++time_count[to];
@@ -570,8 +633,125 @@ struct NativeFg::Impl {
         if (order.empty() || order.back() != line) order.emplace_back(line);
     }
 
+    /// A draw after the scene, for the layers.
+    void Lay(const Scene::Draw& draw, VideoCore::ImageId color, bool interface, LayerDraw kind) {
+        if (draw.color_format != u32(vk::Format::eR16G16B16A16Sfloat) || draw.width != GameWidth ||
+            draw.height != GameHeight) {
+            return;
+        }
+        if (draw.ps_hash == CompositePixel || draw.ps_hash == SmaaBlendPixel) {
+            lay = {}; // what was taken before is not the whole scene
+            return;
+        }
+        Slot& s = Now();
+        if (lay.begun != frame) {
+            if (!interface || s.scene_of != frame || !over.view) return;
+            Begin(color);
+            if (lay.begun != frame) return;
+        }
+        if (color != picture) kind = LayerDraw::Other;
+        if (kind == LayerDraw::Tint && lay.fills == 0) {
+            ++lay.tints;
+            lay.tint_now = true;
+        } else if (kind == LayerDraw::Fills) {
+            ++lay.fills;
+        } else if (kind == LayerDraw::Late) {
+            lay.late = true;
+        } else {
+            lay.unknown = true;
+            lay.tell = unknown_told < 40;
+        }
+    }
+
+    /// Before the first draw over the finished scene.
+    void Begin(VideoCore::ImageId color) {
+        scheduler.EndRendering();
+        OpenTimes();
+        const Source from = ReadPicture(color);
+        if (from.width != GameWidth || from.height != GameHeight) return;
+        lay = {.begun = frame};
+        picture = color;
+        picture_uid = texture_cache.GetImage(color).image_uid;
+        Slot& s = Now();
+        s.bare_of = frame;
+        Marked({8, 9});
+        scheduler.Record([this, view = from.view, to = *s.bare.view, slice = time_slice](vk::CommandBuffer cmd) {
+            Barrier(cmd);
+            Mark(cmd, slice, 8);
+            const BarePush push{s32(GameWidth), s32(GameHeight)};
+            Dispatch(cmd, bare, {{Kind::Sampled, view}, {Kind::Storage, to}}, &push, sizeof(push),
+                     (GameWidth + 15) / 16, (GameHeight + 15) / 16);
+            const vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+            cmd.clearColorImage(vk::Image(over.image), vk::ImageLayout::eGeneral,
+                                vk::ClearColorValue{std::array{0.0f, 0.0f, 0.0f, 1.0f}}, range);
+            Barrier(cmd);
+            Mark(cmd, slice, 9);
+        });
+    }
+
+    [[nodiscard]] u32 Parts() const {
+        return (lay.tints ? 1u : 0u) | (lay.fills ? 2u : 0u);
+    }
+
+    /// Between two frames: whether the next one's interface goes into the layer.
+    void NextLayers() {
+        if (Now().scene_of == frame) last_scene = frame;
+        if (building && lay.begun == frame) {
+            ++laid_frames;
+            laid_fills += lay.fills;
+            laid_tints += lay.tints;
+            fault_run = lay.unknown ? fault_run + 1 : 0;
+            if (fault_run >= LayerFaults || doubt_run >= LayerFaults) {
+                std::printf("Native FG: the interface is cut out of the frame for now: %s\n",
+                            fault_run >= LayerFaults ? "draws that no layer holds" : "its layer did not give the real frame");
+                rest_until = frame + LayerRest;
+                fault_run = doubt_run = 0;
+                ++rests;
+            }
+        }
+        lay = {};
+        level = std::clamp(Choice(BbLive::native_fg_layer, layer_started), 0, 4);
+        building = level != LayersOff && ready && !failed && out_width == GameWidth && out_height == GameHeight &&
+                   last_scene && frame - last_scene < LayerLinger && frame >= rest_until;
+        if (building) EnsureLayers();
+        layers_live.store(building, std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] bool UsesLayers() const {
+        return building && (level == LayersUsed || level == LayersUsedCompared);
+    }
+
+    /// The layers against the real frame: whole, or every 8th pixel a side; that alone gives the display curve.
+    void Compare(vk::ImageView real) {
+        const Slot& s = Now();
+        const u32 slice = OpenStats(2);
+        scheduler.EndRendering();
+        const bool whole = level >= LayersCompared;
+        const LayersPush push{s32(out_width), s32(out_height), whole ? 1 : 8, curve, Parts(), slice * StatWords + LayerStats, 0};
+        const u32 step = whole ? 16 : 128;
+        const vk::ImageView with = ReadPicture(picture).view;
+        Marked({12, 13});
+        scheduler.Record([this, real, with, under = *s.bare.view, push, mark = time_slice, x = (out_width + step - 1) / step,
+                          y = (out_height + step - 1) / step](vk::CommandBuffer cmd) {
+            Barrier(cmd);
+            Mark(cmd, mark, 12);
+            DispatchCheck(cmd, real, with, under, push, x, y);
+            Barrier(cmd);
+            ToHost(cmd, vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite);
+            Mark(cmd, mark, 13);
+        });
+    }
+    void DispatchCheck(vk::CommandBuffer cmd, vk::ImageView real, vk::ImageView with, vk::ImageView under,
+                       const LayersPush& push, u32 x, u32 y) const {
+        Dispatch(cmd, check,
+                 {{Kind::Sampled, real}, {Kind::Sampled, with}, {Kind::Sampled, under}, {Kind::Sampled, *over.view},
+                  {Kind::Linear, *tint[0].view}, {Kind::Linear, *tint[1].view}, {Kind::Storage, *gen.view},
+                  {Kind::Buffer, {}, vk::Buffer{stats.buffer}}},
+                 &push, sizeof(push), x, y);
+    }
+
     void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,
-                const BbUi2D::Box& box) {
+                const BbUi2D::Box& box, LayerDraw kind) {
         if (!after_scene || !color) return;
         if (finished) {
             // Something is drawn into the picture after the brightness pass read it: not this frame's any more.
@@ -582,6 +762,12 @@ struct NativeFg::Impl {
         if (draw.ps_hash == BrightnessPixel) {
             finished = true;
             return;
+        }
+        if (building) {
+            Lay(draw, color, interface, kind);
+            if (UsesLayers()) return;
+        } else if (kind == LayerDraw::Other && frame < rest_until && color == picture) {
+            rest_until = frame + LayerRest;
         }
         if (Choice(BbLive::native_fg_ui, interface_started) == 0) return;
         if (!ready || out_width == 0) {
@@ -653,6 +839,7 @@ struct NativeFg::Impl {
             for (const auto& line : order) std::printf("  %s\n", line.c_str());
         }
         order.clear();
+        NextLayers();
         ++frame;
         finished = dirty = missed = false;
         flat_draws = 0;
@@ -675,6 +862,27 @@ struct NativeFg::Impl {
             scheduler.EndRendering();
             EnsureDisplay(w, h); // (this frame has no picture without interface yet)
         }
+        const bool laid = building && lay.begun == frame && picture &&
+                          texture_cache.GetImage(picture).image_uid == picture_uid;
+        const Why held = !laid            ? NoPicture
+                         : lay.unknown    ? LayerUnknown
+                         : lay.late       ? LayerLate
+                         : dirty || !finished ? PictureChanged
+                                          : Made;
+        if (held == Made && level != LayersFilled) {
+            Compare(real_view);
+            recorded = true;
+        }
+        if (UsesLayers()) {
+            if (held != Made) return held;
+            if (a.scene_of != frame - 1 || a.bare_of != frame - 1) return NoLast;
+            if (c.cut) return Cut;
+            if (gap) return Gap;
+            if (!generating.load(std::memory_order_relaxed)) return Paused;
+            recorded = true;
+            Between(real, real_view, to, true);
+            return Made;
+        }
         bool apart = Choice(BbLive::native_fg_ui, interface_started) != 0;
         if (apart && c.pre_of != frame && finished && !missed) {
             apart = false; // nothing of an interface was drawn: the frame is the picture
@@ -693,19 +901,30 @@ struct NativeFg::Impl {
         if (apart && cover > CoveredShare) return Covered;
         if (apart && unsure && cover > UnsureShare) return Unsure;
         if (!generating.load(std::memory_order_relaxed)) return Paused;
-        Between(real, to);
+        Between(real, real_view, to, false);
         return Made;
+    }
+
+    /// This frame's words of the statistics, emptied; those they held are read first.
+    u32 OpenStats(u8 has) {
+        if (stat_of != frame) {
+            stat_of = frame;
+            ReadStats();
+            stat_slice = std::exchange(stat_next, (stat_next + 1) % StatSlices);
+            stat_has[stat_slice] = 0;
+            std::memset(stats.words + stat_slice * StatWords, 0, StatWords * sizeof(u32));
+            vmaFlushAllocation(instance.GetAllocator(), stats.allocation, stat_slice * StatWords * sizeof(u32),
+                               StatWords * sizeof(u32));
+        }
+        stat_has[stat_slice] |= has;
+        stat_tick[stat_slice] = scheduler.CurrentTick();
+        return stat_slice;
     }
 
     void Compose(vk::ImageView real, bool apart) {
         const Slot& s = Now();
         OpenTimes();
-        ReadStats();
-        const u32 slice = std::exchange(stat_next, (stat_next + 1) % StatSlices);
-        stat_tick[slice] = scheduler.CurrentTick();
-        std::memset(stats.words + slice * StatWords, 0, StatWords * sizeof(u32));
-        vmaFlushAllocation(instance.GetAllocator(), stats.allocation, slice * StatWords * sizeof(u32),
-                           StatWords * sizeof(u32));
+        const u32 slice = OpenStats(1);
         scheduler.EndRendering();
         const int ui = Choice(BbLive::native_fg_ui, interface_started);
         const vk::ImageView with = apart ? ReadPicture(picture).view : *unused.view;
@@ -726,15 +945,22 @@ struct NativeFg::Impl {
         });
     }
 
-    void Between(vk::Image real, vk::Image to) {
+    void Between(vk::Image real, vk::ImageView real_view, vk::Image to, bool layers) {
         const u32 now = u32(frame & 1);
         const int rules = Choice(BbLive::native_fg_rules, rules_started);
         const int view = Choice(BbLive::native_fg_view, view_started);
-        view_now.store(view, std::memory_order_relaxed);
+        const bool look = view >= LayerError && view <= LayerTint && building && lay.begun == frame;
+        view_now.store(look ? int(OnlyGenerated) : view, std::memory_order_relaxed);
+        const vk::ImageView with = look ? ReadPicture(picture).view : vk::ImageView{};
+        const u32 parts = Parts();
         Marked({6, 7});
-        scheduler.Record([this, now, rules, view, real, to, mark = time_slice](vk::CommandBuffer cmd) {
+        if (layers) Marked({5});
+        scheduler.Record([this, now, rules, view, real, real_view, with, look, layers, parts, shape = curve, to,
+                          mark = time_slice](vk::CommandBuffer cmd) {
             const Slot &a = slots[now ^ 1], &c = slots[now];
+            const vk::ImageView before = layers ? *a.bare.view : *a.pre.view, after = layers ? *c.bare.view : *c.pre.view;
             const float t = 0.5f, ratio = 1.05f;
+            if (layers) Mark(cmd, mark, 5);
             const s32 iw = s32(width), ih = s32(height), W = s32(out_width), H = s32(out_height);
             const u32 rx = (width + 15) / 16, ry = (height + 15) / 16;
             const bool repeat = view == RepeatReal, statics_on = !repeat && (rules & Static);
@@ -766,7 +992,7 @@ struct NativeFg::Impl {
                               1u | 4u | (rules & StaticDepth ? 2u : 0u)};
                 const auto pass = [&](u32 x, u32 y) {
                     Dispatch(cmd, statics,
-                             {{Kind::Linear, *a.pre.view}, {Kind::Linear, *c.pre.view},
+                             {{Kind::Linear, before}, {Kind::Linear, after},
                               {Kind::Storage, *pick.view}, {Kind::Storage, *a.z.view},
                               {Kind::Storage, *c.z.view}, {Kind::Storage, *a.dz.view},
                               {Kind::Storage, *c.dz.view}, {Kind::Storage, *sw.view},
@@ -785,15 +1011,32 @@ struct NativeFg::Impl {
                                      (statics_on ? 0x20000u : 0u) | (rules & BothFar ? 0x40000u : 0u) |
                                      0x100000u | (rules & BothU ? 0x400000u : 0u) | (spill ? 0x1800000u : 0u)};
             const vk::Buffer words{stats.buffer}; // (bound, never read: the cut decision, the interface's flow)
+            if (layers) {
+                const ResolveLayersPush push{rp, shape, parts};
+                Dispatch(cmd, resolve_layers,
+                         {{Kind::Linear, before}, {Kind::Linear, after}, {Kind::Storage, *pick.view},
+                          {Kind::Storage, *a.z.view}, {Kind::Storage, *c.z.view}, {Kind::Linear, *a.e.view},
+                          {Kind::Linear, *c.e.view}, {Kind::Sampled, *over.view}, {Kind::Storage, *gen.view},
+                          {Kind::Buffer, {}, words}, {Kind::Linear, *sw.view}, {Kind::Linear, *tint[0].view},
+                          {Kind::Buffer, {}, words}, {Kind::Linear, *tint[1].view}, {Kind::Storage, *a.dz.view},
+                          {Kind::Storage, *c.dz.view}},
+                         &push, sizeof(push), u32(W + 15) / 16, u32(H + 15) / 16);
+            } else {
             Dispatch(cmd, resolve,
-                     {{Kind::Linear, *a.pre.view}, {Kind::Linear, *c.pre.view}, {Kind::Storage, *pick.view},
+                     {{Kind::Linear, before}, {Kind::Linear, after}, {Kind::Storage, *pick.view},
                       {Kind::Storage, *a.z.view}, {Kind::Storage, *c.z.view}, {Kind::Linear, *a.e.view},
                       {Kind::Linear, *c.e.view}, {Kind::Storage, *layer.view}, {Kind::Storage, *gen.view},
                       {Kind::Buffer, {}, words}, {Kind::Linear, *sw.view}, {Kind::Storage, *unused.view},
                       {Kind::Buffer, {}, words}, {Kind::Storage, *unused.view}, {Kind::Storage, *a.dz.view},
                       {Kind::Storage, *c.dz.view}},
                      &rp, sizeof(rp), u32(W + 15) / 16, u32(H + 15) / 16);
+            }
             Barrier(cmd);
+            if (look) {
+                const LayersPush push{W, H, 1, shape, parts, 0, u32(view)};
+                DispatchCheck(cmd, real_view, with, *c.bare.view, push, u32(W + 15) / 16, u32(H + 15) / 16);
+                Barrier(cmd);
+            }
             Mark(cmd, mark, 6);
             // Into the presentation frame: it has no storage use, so a copy.
             const vk::ImageMemoryBarrier2 take{
@@ -810,13 +1053,43 @@ struct NativeFg::Impl {
             const vk::ImageCopy region{
                 .srcSubresource = whole, .dstSubresource = whole, .extent = {out_width, out_height, 1}};
             cmd.copyImage(vk::Image(gen.image), vk::ImageLayout::eGeneral, to, vk::ImageLayout::eGeneral, region);
-            if (view == OnlyGenerated) {
+            if (view == OnlyGenerated || look) {
                 cmd.copyImage(vk::Image(gen.image), vk::ImageLayout::eGeneral, real, vk::ImageLayout::eGeneral,
                               region);
             }
             Barrier(cmd);
             Mark(cmd, mark, 7);
         });
+    }
+
+    void TakeCurve(float measured) {
+        // The first measure, or the player changed the brightness; else one curve holds.
+        if (measured > 0.1f && measured < 2.0f && std::abs(measured - curve) > 0.004f) {
+            std::printf("Native FG: display curve %.4f (was %.4f, off by %.2f of 255)\n", double(measured), double(curve),
+                        curve_off);
+            curve = measured;
+            doubt_run = 0;
+        }
+    }
+
+    /// layers.comp's numbers.
+    void ReadLayerStats(const u32* st) {
+        if (!st[0]) return;
+        const double all = st[0], off1 = st[2] / all, off4 = st[3] / all;
+        ++checked;
+        off0_sum += st[1] / all;
+        off1_sum += off1;
+        off1_max = std::max(off1_max, off1);
+        off4_max = std::max(off4_max, off4);
+        worst = std::max(worst, st[4]);
+        cover_sum += st[5] / all;
+        cover_max = std::max(cover_max, st[5] / all);
+        ++cover_count;
+        doubt_run = off4 > LayerDoubt ? doubt_run + 1 : 0;
+        if (st[9] > 200 && st[7] > 0) {
+            curve_off = double(st[8]) / 4.0 / st[9];
+            TakeCurve(float(double(st[6]) / double(st[7])));
+        }
     }
 
     /// Compose's numbers of a frame the GPU has finished: the interface's share and the display curve.
@@ -827,6 +1100,11 @@ struct NativeFg::Impl {
         vmaInvalidateAllocation(instance.GetAllocator(), stats.allocation, slice * StatWords * sizeof(u32),
                                 StatWords * sizeof(u32));
         const u32* st = stats.words + slice * StatWords;
+        if (stat_has[slice] & 2) ReadLayerStats(st + LayerStats);
+        if (!(stat_has[slice] & 1)) {
+            stat_tick[slice] = 0;
+            return;
+        }
         cover = double(st[0]) / double(out_width) / double(out_height);
         cover_sum += cover;
         cover_max = std::max(cover_max, cover);
@@ -834,12 +1112,7 @@ struct NativeFg::Impl {
         if (st[5] > 200 && st[3] > 0) {
             const float measured = float(double(st[2]) / double(st[3]));
             curve_off = double(st[4]) / 4.0 / st[5];
-            // The first measure, or the player changed the brightness; else one curve holds.
-            if (measured > 0.1f && measured < 2.0f && std::abs(measured - curve) > 0.004f) {
-                std::printf("Native FG: display curve %.4f (was %.4f, off by %.2f of 255)\n", double(measured),
-                            double(curve), curve_off);
-                curve = measured;
-            }
+            TakeCurve(measured);
         }
         stat_tick[slice] = 0;
     }
@@ -861,11 +1134,24 @@ struct NativeFg::Impl {
             if (words) std::printf("; %u words drawn with vectors", words);
             if (grids) std::printf("; %u tints known by their number", grids);
             std::printf("\n");
+            if (laid_frames || rests) {
+                std::printf("Native FG layers (%d): %u frames, %.1f draws and %.1f tints each", level, laid_frames,
+                            laid_frames ? double(laid_fills) / laid_frames : 0.0,
+                            laid_frames ? double(laid_tints) / laid_frames : 0.0);
+                if (checked) {
+                    std::printf("; %u compared: off %.3f %%, by more than 1 of 255 %.4f %% (most %.4f), more than 4 at most "
+                                "%.4f %%; the largest %u at %u,%u",
+                                checked, 100.0 * off0_sum / checked, 100.0 * off1_sum / checked, 100.0 * off1_max,
+                                100.0 * off4_max, worst >> 22, worst >> 11 & 2047, worst & 2047);
+                }
+                std::printf(rests ? "; %u times set aside\n" : "\n", rests);
+            }
             if (times) {
                 const auto ms = [&](u32 m) { return time_count[m] ? time_sum[m] / time_count[m] : 0.0; };
                 std::printf("Native FG GPU ms: scene %.2f, picture %.2f, interface %.2f, generate %.2f, copy "
-                            "%.2f, sum %.2f\n",
-                            ms(1), ms(3), ms(5), ms(6), ms(7), ms(1) + ms(3) + ms(5) + ms(6) + ms(7));
+                            "%.2f, layer begun %.2f, compared %.2f, sum %.2f\n",
+                            ms(1), ms(3), ms(5), ms(6), ms(7), ms(9), ms(13),
+                            ms(1) + ms(3) + ms(5) + ms(6) + ms(7) + ms(9) + ms(13));
             }
             std::fflush(stdout);
         }
@@ -875,6 +1161,8 @@ struct NativeFg::Impl {
         cover_sum = cover_max = 0.0;
         cover_count = 0;
         words = grids = 0;
+        laid_frames = laid_fills = laid_tints = rests = checked = worst = 0;
+        off0_sum = off1_sum = off1_max = off4_max = 0.0;
     }
 };
 
@@ -921,8 +1209,48 @@ bool NativeFg::WantsBox() const noexcept {
 }
 
 void NativeFg::OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,
-                      const BbUi2D::Box& box) {
-    if (Wanted() && feeding.load(std::memory_order_relaxed)) impl->OnDraw(draw, color, after_scene, interface, box);
+                      const BbUi2D::Box& box, LayerDraw layer) {
+    if (Wanted() && feeding.load(std::memory_order_relaxed)) impl->OnDraw(draw, color, after_scene, interface, box, layer);
+}
+
+bool NativeFg::LayersLive() noexcept {
+    return layers_live.load(std::memory_order_relaxed) && Wanted();
+}
+
+void NativeFg::AttachLayer(RenderState& state) {
+    // (Drawn while there is no scene, or none that is fed: the layer is emptied before the next one's interface.)
+    constexpr u32 slot = Shader::InterfaceLayer::Output;
+    auto& attachment = state.color_attachments[slot];
+    attachment = {};
+    attachment.image_view = *impl->over.view;
+    attachment.image_layout = vk::ImageLayout::eGeneral;
+    state.num_color_attachments = std::max<u16>(state.num_color_attachments, slot + 1);
+    state.width = std::min<u16>(state.width, GameWidth);
+    state.height = std::min<u16>(state.height, GameHeight);
+}
+
+bool NativeFg::TakeTint() noexcept {
+    return std::exchange(impl->lay.tint_now, false);
+}
+
+RenderState NativeFg::TintTarget(bool white) const {
+    RenderState state{};
+    auto& attachment = state.color_attachments[0];
+    attachment.image_view = *impl->tint[white].view;
+    attachment.image_layout = vk::ImageLayout::eGeneral;
+    attachment.clear_value.fill(white ? 0x3f800000u : 0u);
+    attachment.is_clear = impl->lay.tints == 1;
+    state.width = TintWidth;
+    state.height = TintHeight;
+    state.num_layers = 1;
+    state.num_color_attachments = 1;
+    return state;
+}
+
+bool NativeFg::TakeUnknown() noexcept {
+    if (!std::exchange(impl->lay.tell, false)) return false;
+    ++impl->unknown_told;
+    return true;
 }
 
 bool NativeFg::Generate(vk::Image real, vk::ImageView real_view, vk::Format format, u32 width, u32 height,

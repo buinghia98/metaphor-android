@@ -138,7 +138,7 @@ add_host_shader(scene_write.comp scene_write_comp)
 add_host_shader(sgsr1.comp sgsr1_comp) # PORT-PAD3
 add_host_shader(scene_sides.comp scene_sides_comp)
 add_host_shader(scene_moved.comp scene_moved_comp)
-# PORT-PAD3 Native FG (upscale/vk_native_fg.cpp); from BananaNative (MIT), but snap and compose
+# PORT-PAD3 Native FG (upscale/vk_native_fg.cpp); from BananaNative (MIT), but snap, compose, bare and layers
 add_host_shader(nfg/op.comp nfg_op_comp OPTAB=1)
 add_host_shader(nfg/splat.comp nfg_splat_comp)
 add_host_shader(nfg/fill2.comp nfg_fill_comp)
@@ -147,6 +147,9 @@ add_host_shader(nfg/resolve2.comp nfg_resolve_comp)
 add_host_shader(nfg/atom.comp nfg_atom_comp)
 add_host_shader(nfg/snap.comp nfg_snap_comp)
 add_host_shader(nfg/compose.comp nfg_compose_comp)
+add_host_shader(nfg/resolve2.comp nfg_resolve_layers_comp LAYERS=1)
+add_host_shader(nfg/bare.comp nfg_bare_comp)
+add_host_shader(nfg/layers.comp nfg_layers_comp)
 add_host_shader(taa_sharpen.comp taa_sharpen_comp)
 add_host_shader(taa_sharpen.comp taa_sharpen_ldr_comp LDR_OUTPUT=1)
 add_host_shader(fsr4_color.comp fsr4_decode_comp)

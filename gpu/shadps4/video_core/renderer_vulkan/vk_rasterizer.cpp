@@ -797,10 +797,14 @@ VideoCore::ImageId Rasterizer::FindTargetMemoized(VideoCore::TextureCache::Image
 // PORT-PAD3: a word in the scene with the attachment for vectors (PipelineCache::WordsMotion) is still a draw into the
 // game's one target, nothing of the G-buffer.
 static bool WordWithVectors(const GraphicsPipelineKey& key) {
-    return key.motion_vectors && key.blend_controls[Shader::MotionVectors::Output].enable;
+    return key.motion_vectors == 1 && key.blend_controls[Shader::MotionVectors::Output].enable;
+}
+/// An interface draw that fills Native FG's layer as well.
+static bool WithLayer(const GraphicsPipelineKey& key) {
+    return key.motion_vectors == Shader::InterfaceLayer::Kind;
 }
 static u32 GameTargets(const GraphicsPipelineKey& key) {
-    return WordWithVectors(key) ? 1u : u32(key.num_color_attachments);
+    return WordWithVectors(key) || WithLayer(key) ? 1u : u32(key.num_color_attachments);
 }
 
 bool Rasterizer::RasterScaling() const {
@@ -808,6 +812,21 @@ bool Rasterizer::RasterScaling() const {
     // its own pass has not run, which for another title is always: every pass after the title's
     // upscale (tone mapping, the interface) was drawn reduced and blown up at the end.
     return title_upscaler ? title_upscaler->RasterScaling() : upscaler->RasterScaling();
+}
+
+// The tint drawn over black and over white says all of it: what it adds, and what it leaves of the picture (per colour).
+static bool TintHolds(const AmdGpu::Regs& regs, const Shader::Info* vs, const Shader::Info* ps) {
+    using Blend = AmdGpu::BlendControl;
+    using Factor = Blend::BlendFactor;
+    const auto& blend = regs.blend_control[0];
+    const auto either = [](Factor f, std::initializer_list<Factor> known) { return std::ranges::find(known, f) != known.end(); };
+    return PipelineCache::TintGrid(regs, vs, ps) && blend.enable && !regs.color_buffers[0].info.blend_bypass &&
+           (regs.color_target_mask.GetMask(0) & 7) == 7 && !regs.IsClipDisabled() && !regs.depth_control.stencil_enable &&
+           !regs.depth_control.depth_enable && blend.color_func == Blend::BlendFunc::Add &&
+           either(blend.color_src_factor, {Factor::Zero, Factor::One, Factor::SrcAlpha, Factor::OneMinusSrcAlpha,
+                                           Factor::DstColor, Factor::OneMinusDstColor}) &&
+           either(blend.color_dst_factor, {Factor::Zero, Factor::One, Factor::SrcAlpha, Factor::OneMinusSrcAlpha,
+                                           Factor::SrcColor, Factor::OneMinusSrcColor});
 }
 
 void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 instances, bool is_indexed,
@@ -821,7 +840,7 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
     const Shader::Info* ps =
         key.mrt_mask ? &pipeline->GetStage(Shader::SwStage::Fragment) : nullptr;
     draw.ps_hash = ps ? ps->pgm_hash : 0;
-    draw.color_targets = WordWithVectors(key) ? 1u : u32(std::popcount(key.mrt_mask)); // PORT-PAD3
+    draw.color_targets = WordWithVectors(key) || WithLayer(key) ? 1u : u32(std::popcount(key.mrt_mask)); // PORT-PAD3
     draw.elements = elements;
     draw.instances = instances;
     if (color) {
@@ -865,7 +884,24 @@ void Rasterizer::TitleDraw(const GraphicsPipeline* pipeline, u32 elements, u32 i
                 native_fg->NoteGrid();
             }
         }
-        native_fg->OnDraw(draw, color, true, flat, box);
+        using Kind = NativeFg::LayerDraw;
+        const auto* vs = &pipeline->GetStage(Shader::SwStage::Vertex);
+        const Kind kind = WithLayer(key)                               ? Kind::Fills
+                          : !flat                                      ? Kind::Other
+                          : TintHolds(regs, vs, ps)                    ? Kind::Tint
+                          : !PipelineCache::TintGrid(regs, vs, ps) && PipelineCache::LayerBlend(regs, ps) ? Kind::Late
+                                                                       : Kind::Other;
+        native_fg->OnDraw(draw, color, true, flat, box, kind);
+        if (native_fg->TakeUnknown()) {
+            const auto& blend = regs.blend_control[0];
+            std::printf("Native FG: no layer holds the draw vs %08llx ps %08llx n %u 2D %d: write %x blend %u color %u %u %u "
+                        "alpha %u %u %u separate %u rop %x\n",
+                        (unsigned long long)draw.vs_hash, (unsigned long long)draw.ps_hash, elements, int(flat),
+                        regs.color_target_mask.GetMask(0), u32(blend.enable), u32(blend.color_src_factor),
+                        u32(blend.color_func), u32(blend.color_dst_factor), u32(blend.alpha_src_factor),
+                        u32(blend.alpha_func), u32(blend.alpha_dst_factor), u32(blend.separate_alpha_blend),
+                        u32(regs.color_control.rop3));
+        }
     }
 }
 
@@ -1997,7 +2033,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         return;
     }
     bind_prepared = used_prepared;
-    motion_draw = pipeline->GetGraphicsKey().motion_vectors;
+    motion_draw = pipeline->GetGraphicsKey().motion_vectors == 1;
     motion_geometry = 0;
 
     PrepareRenderState(pipeline);
@@ -2448,6 +2484,29 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     }
     if (soft_census) {
         soft_census->After();
+    }
+    if (native_fg && native_fg->TakeTint() && records) { // PORT-PAD3: the same draw over black and over white, small
+        const auto scale = target_scale;
+        const auto jitter = std::exchange(draw_jitter, {});
+        for (const bool white : {false, true}) {
+            const RenderState small = native_fg->TintTarget(white);
+            target_scale = {float(small.width) / 1920.0f, float(small.height) / 1080.0f};
+            UpdateDynamicState(pipeline, is_indexed);
+            MarkPass(pipeline, small);
+            scheduler.BeginRendering(small);
+            pipeline->BindResources(set_writes, push_data, {image_infos.data(), image_infos.size()},
+                                    {buffer_infos.data(), buffer_infos.size()});
+            scheduler.RecordCrumb(crumb, [=](vk::CommandBuffer cmdbuf) {
+                cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
+                if (is_indexed) {
+                    cmdbuf.drawIndexed(num_indices, num_instances, 0, s32(first_vertex), first_instance);
+                } else {
+                    cmdbuf.draw(num_indices, num_instances, first_vertex, first_instance);
+                }
+            });
+        }
+        target_scale = scale;
+        draw_jitter = jitter;
     }
     if (hidden_query >= 0) {
         occlusion_stats->End(hidden_query);
@@ -6297,7 +6356,9 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         FrameCapture::BeginPass(colors.data(), state.num_color_attachments, depth);
     }
     // bbport: object motion vector attachment of G-buffer pipelines.
-    if (key.motion_vectors) {
+    if (WithLayer(key)) { // PORT-PAD3
+        native_fg->AttachLayer(state);
+    } else if (key.motion_vectors) {
         object_motion->Attach(state, state.width, state.height);
         if (native_fg && WordWithVectors(key)) native_fg->NoteWord(); // PORT-PAD3
     }
@@ -6406,7 +6467,7 @@ void Rasterizer::UiSqueeze(const GraphicsPipeline* pipeline, bool is_indexed, u3
     ui_scissor = ui_viewport = {1.0f, 1.0f};
     ui_shift = {};
     const float k = BbOutput::Shape();
-    if (k == 1.0f || pipeline->GetGraphicsKey().motion_vectors || !Draws2D(pipeline)) {
+    if (k == 1.0f || pipeline->GetGraphicsKey().motion_vectors == 1 || !Draws2D(pipeline)) {
         return;
     }
     float sx = bb_shape_squeeze_x(k), sy = bb_shape_squeeze_y(k);
@@ -6494,7 +6555,7 @@ void Rasterizer::UiEdgeStretch(const GraphicsPipeline* pipeline) {
     // icons slide in a strip much taller than their slot) and the masks stay.
     const auto& regs = Regs();
     if (ui_placement.edge_x == 0.0f || regs.IsClipDisabled() ||
-        pipeline->GetGraphicsKey().motion_vectors ||
+        pipeline->GetGraphicsKey().motion_vectors == 1 ||
         (regs.depth_control.stencil_enable && regs.depth_buffer.StencilValid())) {
         return;
     }

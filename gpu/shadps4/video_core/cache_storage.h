@@ -27,6 +27,7 @@ public:
     }
 
     void Open();
+    static const char* NameTag(); ///< PORT-PAD3 BB_CACHE_TAG
     void Close();
     [[nodiscard]] bool IsOpened() const {
         return opened;

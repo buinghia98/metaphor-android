@@ -7,6 +7,8 @@
 // (this frame's and the last one's) are enough however many frames are in flight:
 //   OnScene  with the upscale (TitleUpscaler::Run): depth, vectors, depth edges, at the render size
 //   OnDraw   before the first interface draw after the scene: the picture without interface
+//            or, with the interface as a layer (native_fg_layer): the picture before the game's tint; from there on the
+//            draws themselves fill the layer (PipelineCache::FillsLayer, AttachLayer) and the tint's pair (TintTarget)
 //   Generate after the finished frame (Presenter::PrepareFrame): the interface apart, then the frame between
 // Any step missing or not trusted: no generated frame, the real one is shown alone.
 #pragma once
@@ -28,9 +30,27 @@ class Instance;
 class Runtime;
 class Scheduler;
 class SceneTargets;
+struct RenderState;
 
 class NativeFg {
 public:
+    /// What a draw after the scene is to the interface's layer.
+    enum class LayerDraw {
+        Other,   ///< none that a layer can hold, or not known
+        Fills,   ///< its pipeline writes the layer too
+        Tint,    ///< the game's tint of the whole picture
+        Late,    ///< the layer could hold it, but its pipeline was chosen before there was one
+    };
+    /// Interface draws take the pipelines that fill the layer (the thread that chooses pipelines).
+    [[nodiscard]] static bool LayersLive() noexcept;
+    /// The layer as the draw's second target.
+    void AttachLayer(RenderState& state);
+    /// The last OnDraw's draw is a tint: it is drawn again into the two small pictures of TintTarget.
+    [[nodiscard]] bool TakeTint() noexcept;
+    [[nodiscard]] RenderState TintTarget(bool white) const;
+    /// The last OnDraw's draw ends this frame's layer, and its state is wanted for the log.
+    [[nodiscard]] bool TakeUnknown() noexcept;
+
     NativeFg(const Instance& instance, Scheduler& scheduler, VideoCore::TextureCache& texture_cache,
              Runtime& runtime, SceneTargets& scene_targets);
     ~NativeFg();
@@ -61,7 +81,7 @@ public:
     /// A draw whose targets are resolved. `after_scene`: the scene has ended; `interface`: a 2D draw.
     /// `box`: what an interface draw covers of 1920x1080, when it is known.
     void OnDraw(const Scene::Draw& draw, VideoCore::ImageId color, bool after_scene, bool interface,
-                const BbUi2D::Box& box);
+                const BbUi2D::Box& box, LayerDraw layer = LayerDraw::Other);
     /// Whether OnDraw has a use for an interface draw's box now.
     [[nodiscard]] bool WantsBox() const noexcept;
     /// `real`, the finished frame (General, sampled), into `to` (undefined content, transfer destination; left in

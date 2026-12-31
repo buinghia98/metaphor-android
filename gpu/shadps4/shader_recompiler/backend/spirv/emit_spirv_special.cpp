@@ -300,6 +300,9 @@ void EmitEpilogue(EmitContext& ctx) {
     if (Sirit::ValidId(ctx.motion_frag_out)) {
         EmitFragmentMotion(ctx);
     }
+    if (Sirit::ValidId(ctx.layer_frag_out)) { // PORT-PAD3
+        ctx.OpStore(ctx.layer_frag_out, ctx.OpLoad(ctx.layer_type, ctx.frag_outputs[0].id));
+    }
     if (ctx.hw_stage == HwStage::Vertex &&
         ctx.runtime_info.hw.vs.emulate_depth_negative_one_to_one) {
         ConvertDepthMode(ctx);

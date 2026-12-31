@@ -21,13 +21,23 @@ layout(set = 0, binding = 3, r32f) uniform readonly image2D za;     // A's raw d
 layout(set = 0, binding = 4, r32f) uniform readonly image2D zc;     // C's raw depth
 layout(set = 0, binding = 5) uniform sampler2D ea;                  // A's edge distance (R8, d / 5; linear)
 layout(set = 0, binding = 6) uniform sampler2D ec;                  // C's
+#ifdef LAYERS   // PORT-PAD3: C's tint and interface as layers.glsl has them, instead of the layer cut out of the frame
+layout(set = 0, binding = 7) uniform sampler2D over;
+layout(set = 0, binding = 11) uniform sampler2D tint_black;
+layout(set = 0, binding = 13) uniform sampler2D tint_white;
+#else
 layout(set = 0, binding = 7, rgba8) uniform readonly image2D layer; // C's UI layer
+#endif
 layout(set = 0, binding = 8, rgba8) uniform writeonly image2D gen;
 layout(set = 0, binding = 9, std430) readonly buffer Result { float rs[]; };   // the cut guard's decision (rs[0] > 0.5: cut)
 layout(set = 0, binding = 10) uniform sampler2D sw;                 // the static weight (R8, linear)
+#ifndef LAYERS
 layout(set = 0, binding = 11, rgba8) uniform readonly image2D layera; // A's UI layer
+#endif
 layout(set = 0, binding = 12, std430) buffer UI { uint u[]; };   // (read; the first thread writes the UI flow's C_MAXSRC, C_ON, C_NM from phase 2's verdicts)
+#ifndef LAYERS
 layout(set = 0, binding = 13, rgba8) uniform readonly image2D layera2; // the A2 layer (the real frame's before A; the rank-2 paste)
+#endif
 layout(set = 0, binding = 14, r32f) uniform readonly image2D da;     // A's dilated depth (op.comp od: the 3x3 max)
 layout(set = 0, binding = 15, r32f) uniform readonly image2D dc;     // C's
 layout(push_constant) uniform PC {
@@ -36,9 +46,16 @@ layout(push_constant) uniform PC {
     float tol, feather, ew, eh;   // feather: 0 = off; else a side's weight fades to the other over its last <feather> display px before the border;
                                   // ew, eh: the op images' size when larger than the size in use iw x ih (else 0)
     uint flags;   // 1 UI layer over it, 2 repeat C, 4 the cut guard's decision applies, 8 soft band on; debug view (bits 8..11): 1 state, 2 vectors, 3 edge distance C, 4 no UI; 0x10000 binding 2 is the pick map
+#ifdef LAYERS
+    float curve; uint parts;
+#endif
 } pc;
 const vec3 LW = vec3(0.2126, 0.7152, 0.0722);
 #include "ui.glsl"
+#ifdef LAYERS
+#include "curve.glsl"
+#include "layers.glsl"
+#else
 const vec4 CLEAR = vec4(0.0, 0.0, 0.0, 1.0);
 vec4 la_at(ivec2 p) { return p.x >= 0 && p.y >= 0 && p.x < pc.W && p.y < pc.H ? imageLoad(layera, p) : CLEAR; }
 bool stat(ivec2 p, ivec2 f, vec4 c) { return imageLoad(layera, p) == c && la_at(p + f) != c; }   // static HUD: the same in A and C, and not A's at the moved place
@@ -87,6 +104,7 @@ vec4 ui_layer(ivec2 p) {
     }
     return b;
 }
+#endif
 vec3 dec(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
 vec3 enc(vec3 l) { l = clamp(l, 0.0, 1.0); return mix(l * 12.92, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), l)); }
 // The edge distance's coordinates of display px x (its images sampled in their iw x ih corner when larger)
@@ -179,6 +197,15 @@ void main() {
         else if (dbg == 2u) G = clamp(vec3(0.5 + v / 64.0, zt > 0.0 ? 0.5 : 0.0), 0.0, 1.0);
         else if (dbg == 3u) G = vec3(dnC);
     }
+#ifdef LAYERS
+    if (dbg != 4u) {
+        vec2 uv = (q + 0.5) / D;
+        vec3 b = textureLod(tint_black, uv, 0.0).rgb, w = textureLod(tint_white, uv, 0.0).rgb;
+        vec4 l = (pc.parts & 2u) != 0u ? texelFetch(over, p, 0) : vec4(0.0, 0.0, 0.0, 1.0);
+        if (dbg == 5u) { imageStore(gen, p, vec4(srgb_code(l.rgb), 1.0)); return; }
+        G = display_code(under_layers(srgb_linear(G), pc.parts, b, w, l), pc.curve);
+    }
+#else
     if ((pc.flags & 1u) != 0u && dbg != 4u) {
         bool uf = !rep && (pc.flags & 0x80000u) != 0u, on = false;
         if (uf) {
@@ -191,5 +218,6 @@ void main() {
         if (dbg == 5u) { imageStore(gen, p, L); return; }
         G = enc(dec(L.rgb) + dec(G) * L.a);
     }
+#endif
     imageStore(gen, p, st(G));
 }

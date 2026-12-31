@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// PORT-PAD3 Native FG: the check of the interface's layers on the real frame: the scene under them (layers.glsl), through
+// the display curve, against the frame the game finished. Every `each`-th pixel a side. Also the curve's exponent, from
+// the game's own picture. With `view`: a picture for the eye instead.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform sampler2D fin;    // the finished frame, 8 bits
+layout(set = 0, binding = 1) uniform sampler2D pic;    // the game's picture with its interface
+layout(set = 0, binding = 2) uniform sampler2D bare;   // the same before tint and interface (bare.comp)
+layout(set = 0, binding = 3) uniform sampler2D over;
+layout(set = 0, binding = 4) uniform sampler2D black;
+layout(set = 0, binding = 5) uniform sampler2D white;
+layout(set = 0, binding = 6, rgba8) uniform writeonly image2D shown;
+// pixels, off by a code or more, by more than one, by more than four, the largest and its place, mostly interface,
+// then of every 8th pixel: xy, xx, |frame - picture| * 4, pixels
+layout(set = 0, binding = 7, std430) buffer Stats { uint st[]; };
+layout(push_constant) uniform PC { int W, H, each; float c; uint parts, off, view; } pc;
+#include "curve.glsl"
+#include "layers.glsl"
+shared uint n0, n1, n4, cover;
+void main() {
+    if (gl_LocalInvocationIndex == 0u) n0 = n1 = n4 = cover = 0u;
+    barrier();
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) * pc.each + pc.each / 2;
+    if (p.x < pc.W && p.y < pc.H) {
+        vec2 uv = (vec2(p) + 0.5) / vec2(pc.W, pc.H);
+        vec3 f = texelFetch(fin, p, 0).rgb;
+        vec4 l = (pc.parts & 2u) != 0u ? texelFetch(over, p, 0) : vec4(0.0, 0.0, 0.0, 1.0);
+        vec3 b = textureLod(black, uv, 0.0).rgb, w = textureLod(white, uv, 0.0).rgb;
+        vec3 r = display_code(under_layers(srgb_linear(texelFetch(bare, p, 0).rgb), pc.parts, b, w, l), pc.c);
+        vec3 e = abs(f - r) * 255.0;
+        uint d = uint(max(e.r, max(e.g, e.b)) + 0.5);
+        if (pc.view != 0u) {
+            vec3 v = r;
+            if (pc.view == 9u) v = d == 0u ? vec3(0.0) : d == 1u ? vec3(0.0, 0.0, 0.35) : vec3(0.4 + float(d) / 24.0, d > 4u ? 0.6 : 0.0, 0.0);
+            else if (pc.view == 10u) v = srgb_code(l.rgb);
+            else if (pc.view == 11u) v = vec3(l.a);
+            else if (pc.view == 13u) v = (pc.parts & 1u) != 0u ? w - b : vec3(1.0);
+            imageStore(shown, p, vec4(v, 1.0));
+        } else {
+            if (d > 0u) atomicAdd(n0, 1u);
+            if (d > 1u) atomicAdd(n1, 1u);
+            if (d > 4u) atomicAdd(n4, 1u);
+            if (l.a < 0.5) atomicAdd(cover, 1u);
+            atomicAdd(st[pc.off], 1u);
+            if (d > 1u) atomicMax(st[pc.off + 4u], min(d, 255u) << 22 | uint(p.x) << 11 | uint(p.y));
+            if ((p.x & 7) == 4 && (p.y & 7) == 4) {
+                vec3 u = clamp(texelFetch(pic, p, 0).rgb, 0.0, 1.0);
+                if (u.g > 0.02 && u.g < 0.7 && f.g > 0.02 && f.g < 0.98) {
+                    float x = log(u.g), y = log(display_linear(f.g));
+                    atomicAdd(st[pc.off + 6u], uint(clamp(x * y, 0.0, 30.0) * 256.0 + 0.5));
+                    atomicAdd(st[pc.off + 7u], uint(clamp(x * x, 0.0, 30.0) * 256.0 + 0.5));
+                    atomicAdd(st[pc.off + 8u], uint(abs(f.g - display_code(u, pc.c).g) * 1020.0 + 0.5));
+                    atomicAdd(st[pc.off + 9u], 1u);
+                }
+            }
+        }
+    }
+    barrier();
+    if (gl_LocalInvocationIndex == 0u && pc.view == 0u) {
+        if (n0 > 0u) atomicAdd(st[pc.off + 1u], n0);
+        if (n1 > 0u) atomicAdd(st[pc.off + 2u], n1);
+        if (n4 > 0u) atomicAdd(st[pc.off + 3u], n4);
+        if (cover > 0u) atomicAdd(st[pc.off + 5u], cover);
+    }
+}

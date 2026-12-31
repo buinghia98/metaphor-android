@@ -104,6 +104,12 @@ struct MotionVectors {
     static constexpr u64 TableOffset = u64(1 + 4 * 8192) * 32;
 };
 
+/// PORT-PAD3: a draw of the game's interface that also fills Native FG's layer (upscale/vk_native_fg.h).
+struct InterfaceLayer {
+    static constexpr u32 Kind = 2;   ///< in place of 1 in GraphicsPipelineKey and HwFragmentRuntimeInfo motion_vectors
+    static constexpr u32 Output = 1; ///< color attachment index
+};
+
 struct HwLocalRuntimeInfo {
     u32 ls_stride;
 
@@ -238,8 +244,9 @@ struct HwFragmentRuntimeInfo {
     bool front_face_all_bits{false};
     bool dual_source_blending{false};
     bool clip_distance_emulation{false};
-    /// bbport: writes the object motion vector to MotionVectors::Output.
-    bool motion_vectors{false};
+    /// bbport: writes the object motion vector to MotionVectors::Output (1).
+    /// PORT-PAD3: InterfaceLayer::Kind: its first colour goes to a second target too. (A byte, as the bool before it.)
+    u8 motion_vectors{0};
 
     bool operator==(const HwFragmentRuntimeInfo& other) const noexcept {
         return std::ranges::equal(color_buffers, other.color_buffers) &&

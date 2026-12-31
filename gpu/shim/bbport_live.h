@@ -104,6 +104,9 @@ inline std::atomic<int> native_fg_rules{-1};
 inline std::atomic<int> native_fg_words{-1};
 /// By hand, to look: how many interface draws count as scene (-1: the rule in vk_native_fg.cpp).
 inline std::atomic<int> native_fg_skip{-1};
+/// The interface as a layer of its own, filled by its own draws. -1: BB_NATIVE_FG_LAYER (0). 0 off, 1 the generated
+/// frame takes it; to measure: 2 filled only, 3 filled and compared with the real frame, 4 as 1 and compared whole.
+inline std::atomic<int> native_fg_layer{-1};
 
 /// Measuring on the device without a restart (docs/mt/perf.md "The city"). 1: the mesh lists' report every 5 s, who
 /// writes GPU-written ranges, and one frame's passes and proxy copies named in the log. 0: off.

@@ -90,6 +90,12 @@ constexpr std::string GetBlobFileExtension(BlobType type) {
     }
 }
 
+// PORT-PAD3 BB_CACHE_TAG: a test build's own shader and pipeline cache beside the release's.
+const char* DataBase::NameTag() {
+    static const char* const tag = std::getenv("BB_CACHE_TAG");
+    return tag ? tag : "";
+}
+
 void DataBase::Open() {
     if (opened) {
         return;
@@ -100,9 +106,9 @@ void DataBase::Open() {
     using namespace Common::FS;
     // bbport: shaders and SRT walkers hold host code: one cache per host architecture.
 #if defined(__x86_64__)
-    const std::string cache_name{game_info.GameSerial()};
+    const std::string cache_name = std::string{game_info.GameSerial()} + NameTag();
 #else
-    const std::string cache_name = std::string{game_info.GameSerial()} + "-arm64";
+    const std::string cache_name = std::string{game_info.GameSerial()} + "-arm64" + NameTag();
 #endif
     if (EmulatorSettings.IsPipelineCacheArchived()) {
         mz_zip_zero_struct(&zip_ar);

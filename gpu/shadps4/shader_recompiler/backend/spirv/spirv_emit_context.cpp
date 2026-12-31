@@ -786,6 +786,11 @@ void EmitContext::DefineOutputs() {
             motion_in_prev = DefineInput(F32[4], MotionVectors::PreviousLocation);
             Name(motion_frag_out, "motion_vector");
         }
+        if (runtime_info.hw.fs.motion_vectors == InterfaceLayer::Kind && Sirit::ValidId(frag_outputs[0].id)) { // PORT-PAD3
+            layer_type = GetAttributeType(*this, runtime_info.hw.fs.color_buffers[0].num_format)[frag_outputs[0].num_components];
+            layer_frag_out = DefineOutput(layer_type, InterfaceLayer::Output);
+            Name(layer_frag_out, "layer_color");
+        }
         // Dual source blending allows at most 2 render targets, one for each source.
         // Fewer targets are allowed but the missing blending source values will be
         // undefined.

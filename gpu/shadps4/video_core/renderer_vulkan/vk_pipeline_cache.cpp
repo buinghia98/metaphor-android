@@ -220,7 +220,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(PipelineSelection& se
                 ? regs.aa_config.NumSamples()
                 : 1;
         info.hw.fs.z_export_format = regs.z_export_format;
-        info.hw.fs.motion_vectors = sel.motion;
+        info.hw.fs.motion_vectors = sel.motion ? 1 : sel.layer ? Shader::InterfaceLayer::Kind : 0;
         u8 stencil_ref_export_enable = regs.depth_shader_control.stencil_op_val_export_enable |
                                        regs.depth_shader_control.stencil_test_val_export_enable;
         info.hw.fs.mrtz_mask = regs.depth_shader_control.z_export_enable |
@@ -468,6 +468,7 @@ std::filesystem::path CacheFile(const char* suffix) {
 #else
     std::string name = std::string{game_info.GameSerial()} + "-arm64";
 #endif
+    name += Storage::DataBase::NameTag(); // PORT-PAD3
     return Common::FS::GetUserPath(Common::FS::PathType::CacheDir) / (name + suffix);
 }
 
@@ -1776,7 +1777,8 @@ bool PipelineCache::AsyncSkippable(const PipelineSelection& selection, bool indi
         }
         return title_is_bloodborne() != 0 || std::strcmp(runtime_title()->key, "metaphor") == 0;
     }();
-    if (!enabled || !instance.IsVertexInputDynamicState() || !selection.regs) {
+    if (!enabled || !instance.IsVertexInputDynamicState() || !selection.regs ||
+        selection.graphics_key.motion_vectors == Shader::InterfaceLayer::Kind) { // PORT-PAD3: a letter is not left out
         return false;
     }
     static u32 frame_seen = ~0u;
@@ -1893,6 +1895,7 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
     // ordinary stage variant is needed first to inspect the vertex shader's resources.
     const bool motion_possible = MotionPossible(regs, num_bound);
     sel.motion = false;
+    sel.layer = false;
 
     // Compile and bind shader stages
     if (!RefreshGraphicsStages(sel)) {
@@ -1930,6 +1933,12 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
     } else if (WordsMotion(regs, num_bound, sel.infos[static_cast<u32>(Shader::SwStage::Vertex)],
                            sel.infos[static_cast<u32>(Shader::SwStage::Fragment)])) { // PORT-PAD3
         sel.motion = true;
+        if (!RefreshGraphicsStages(sel)) {
+            return false;
+        }
+    } else if (FillsLayer(regs, num_bound, sel.infos[static_cast<u32>(Shader::SwStage::Vertex)],
+                          sel.infos[static_cast<u32>(Shader::SwStage::Fragment)])) { // PORT-PAD3
+        sel.layer = true;
         if (!RefreshGraphicsStages(sel)) {
             return false;
         }
@@ -2004,6 +2013,22 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
             // Its alpha is written: else GraphicsPipeline takes it as 1 (has_alpha_masked_out) and all is covered.
             key.cb_shader_mask.raw |= 0xfu << (4 * mv);
         }
+    }
+
+    if (sel.layer) { // PORT-PAD3
+        constexpr u32 out = Shader::InterfaceLayer::Output;
+        key.motion_vectors = Shader::InterfaceLayer::Kind;
+        key.mrt_mask |= 1u << out;
+        key.num_color_attachments = out + 1;
+        auto& color_buffer = key.color_buffers[out];
+        color_buffer.data_format = AmdGpu::DataFormat::Format16_16_16_16;
+        color_buffer.num_format = AmdGpu::NumberFormat::Float;
+        color_buffer.swizzle = AmdGpu::IdentityMapping;
+        u32 mask = 0;
+        LayerBlend(regs, sel.infos[static_cast<u32>(Shader::SwStage::Fragment)], &key.blend_controls[out], &mask);
+        key.write_masks[out] = vk::ColorComponentFlags{mask};
+        key.color_samples[out] = 1;
+        key.cb_shader_mask.raw |= 0xfu << (4 * out);
     }
 
     // Force all color samples to match depth samples to avoid unsupported MSAA configuration

@@ -7,6 +7,8 @@
 // is built and compared with the remembered one, as GetProgram's found path does.
 
 #include "bbport_title.h"
+#include "bbport_ui2d.h"
+#include "video_core/renderer_vulkan/upscale/vk_native_fg.h"
 #include "video_core/renderer_vulkan/vk_pipeline_select_memo.h"
 
 #include <algorithm>
@@ -294,6 +296,59 @@ bool PipelineCache::MotionPossible(const Regs& regs, u32 num_bound) {
            regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs;
 }
 
+// PORT-PAD3. The picture the interface is drawn into is 1920x1080, half float. The layer holds colour C and transmittance
+// T: result = picture * T + C. A draw S * s + picture * d (d without the picture) makes them C * d + S * s and T * d.
+bool PipelineCache::LayerBlend(const Regs& regs, const Shader::Info* fs, AmdGpu::BlendControl* blend, u32* write_mask) {
+    using Factor = AmdGpu::BlendControl::BlendFactor;
+    const auto& target = regs.color_buffers[0];
+    if (!fs || fs->mrt_mask != 1 || !target || target.GetDataFmt() != AmdGpu::DataFormat::Format16_16_16_16 ||
+        target.GetNumberFmt() != AmdGpu::NumberFormat::Float || target.Pitch() != 1920 || target.Height() < 1080 ||
+        target.Height() > 1088 || target.NumSamples() != 1 || !(target.Swizzle() == AmdGpu::IdentityMapping) ||
+        regs.color_control.rop3 != AmdGpu::ColorControl::LogicOp::Copy || regs.color_shader_mask.GetMask(0) != 0xf ||
+        regs.stage_enable.raw != AmdGpu::ShaderStageEnable::VgtStages::Vs) {
+        return false;
+    }
+    const u32 mask = regs.color_target_mask.GetMask(0);
+    if ((mask & 7) != 0 && (mask & 7) != 7) {
+        return false;
+    }
+    AmdGpu::BlendControl own{};
+    if ((mask & 7) == 7) {
+        const auto& game = regs.blend_control[0];
+        Factor source = Factor::One, below = Factor::Zero;
+        if (game.enable && !target.info.blend_bypass) {
+            source = game.color_src_factor;
+            below = game.color_dst_factor;
+            const auto known = [](Factor f) {
+                return f == Factor::Zero || f == Factor::One || f == Factor::SrcAlpha || f == Factor::OneMinusSrcAlpha;
+            };
+            if (game.color_func != AmdGpu::BlendControl::BlendFunc::Add || !known(source) || !known(below)) {
+                return false;
+            }
+        }
+        own.color_src_factor = source;
+        own.color_dst_factor = below;
+        own.color_func = AmdGpu::BlendControl::BlendFunc::Add;
+        own.alpha_src_factor = Factor::Zero;
+        own.alpha_dst_factor = below;
+        own.alpha_func = AmdGpu::BlendControl::BlendFunc::Add;
+        own.separate_alpha_blend = 1;
+        own.enable = 1;
+    }
+    if (blend) *blend = own;
+    if (write_mask) *write_mask = mask & 7 ? 0xf : 0;
+    return true;
+}
+
+bool PipelineCache::TintGrid(const Regs& regs, const Shader::Info* vs, const Shader::Info* fs) {
+    return vs && vs->pgm_hash == 0x6d18d3e3 && fs && fs->images.empty() && BbUi2D::Gradient(true, regs.num_indices);
+}
+
+bool PipelineCache::FillsLayer(const Regs& regs, u32 num_bound, const Shader::Info* vs, const Shader::Info* fs) {
+    return num_bound == 1 && NativeFg::LayersLive() && vs && (vs->pgm_hash == 0x417ddd41 || vs->pgm_hash == 0x6d18d3e3) &&
+           LayerBlend(regs, fs) && !TintGrid(regs, vs, fs);
+}
+
 // PORT-PAD3 (another vertex program is drawn with one of the pixel programs too, for what is not known: left alone)
 bool PipelineCache::WordsMotion(const Regs& regs, u32 num_bound, const Shader::Info* vs, const Shader::Info* fs) {
     return num_bound == 1 && vs && vs->pgm_hash == 0x25a46004 && fs && Shader::MotionVectors::Words(fs->pgm_hash) && ObjectMotion::WordsWanted() &&
@@ -401,6 +456,7 @@ const GraphicsPipeline* PipelineCache::TryRememberedSelection() {
     // As RefreshGraphicsKey has it when the stages are looked up: the targets' formats (the
     // fragment stage's runtime info) and the motion choice (the vertex stage's).
     sel.motion = r.motion;
+    sel.layer = r.layer;
     std::memset(&sel.graphics_key, 0, sizeof(GraphicsPipelineKey));
     const u32 num_bound = FillColorTargets(regs, sel.graphics_key);
     Shader::Backend::Bindings binding{};
@@ -443,7 +499,9 @@ const GraphicsPipeline* PipelineCache::TryRememberedSelection() {
                         WordsMotion(regs, num_bound, vs != r.stages.end() ? &vs->program->info : nullptr,
                                     fs != r.stages.end() ? &fs->program->info : nullptr);
     reason = 6;
-    if (motion != r.motion) {
+    if (motion != r.motion ||
+        r.layer != (!motion && FillsLayer(regs, num_bound, vs != r.stages.end() ? &vs->program->info : nullptr,
+                                          fs != r.stages.end() ? &fs->program->info : nullptr))) { // PORT-PAD3
         return forget();
     }
     reason = 7;
@@ -471,7 +529,7 @@ void PipelineCache::RememberSelection(GraphicsPipeline* pipeline) {
         return;
     }
     RememberedSelection r{.key = select_key, .pipeline = pipeline, .epoch = pipelines_epoch,
-                          .motion = sel.motion};
+                          .motion = sel.motion, .layer = sel.layer};
     // In the full selection's order (the bindings run on from one stage to the next).
     for (const auto [hw, sw] : {std::pair{HwStage::Fragment, SwStage::Fragment},
                                 std::pair{HwStage::Vertex, SwStage::Vertex}}) {

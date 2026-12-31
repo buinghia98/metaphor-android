@@ -103,6 +103,7 @@ struct PipelineSelection {
     std::optional<Shader::Gcn::FetchShaderData> fetch_shader{};
     GraphicsPipelineKey graphics_key{};
     bool motion = false;
+    bool layer = false; ///< PORT-PAD3: InterfaceLayer
     DrawIndirectParams draw_indirect_params{};
     struct PrepWorker* worker{}; ///< set: read-only selection for a draw-preparation worker
 };
@@ -131,6 +132,13 @@ class GplPrecompile;
 class PipelineCache {
 public:
     /// Graphics pipelines, compute pipelines, programs (for the growth line).
+    /// PORT-PAD3: whether a 2D draw with these registers can be told in a layer of premultiplied colour and transmittance,
+    /// and how it is blended and written there.
+    static bool LayerBlend(const AmdGpu::Regs& regs, const Shader::Info* fs, AmdGpu::BlendControl* blend = nullptr,
+                           u32* write_mask = nullptr);
+    /// The game's tint of the whole picture: a grid of plain colour. Drawn over black and over white instead.
+    static bool TintGrid(const AmdGpu::Regs& regs, const Shader::Info* vs, const Shader::Info* fs);
+
     [[nodiscard]] std::array<size_t, 3> GrowthSizes() const {
         return {graphics_pipelines.size(), compute_pipelines.size(), program_cache.size()};
     }
@@ -217,6 +225,8 @@ private:
     /// vertex stage `vs` (user data current) has a bone palette (RefreshGraphicsKey).
     static bool MotionPossible(const AmdGpu::Regs& regs, u32 num_bound);
     static bool MotionWanted(const Shader::Info* vs);
+    /// PORT-PAD3: an interface draw that fills Native FG's layer too, while there is one.
+    static bool FillsLayer(const AmdGpu::Regs& regs, u32 num_bound, const Shader::Info* vs, const Shader::Info* fs);
     /// PORT-PAD3: a word in the scene that gets vectors (ObjectMotion::WordsWanted): known by both its programs.
     static bool WordsMotion(const AmdGpu::Regs& regs, u32 num_bound, const Shader::Info* vs, const Shader::Info* fs);
 
@@ -236,6 +246,7 @@ private:
         u64 epoch = 0;                        ///< pipelines_epoch when it was remembered
         boost::container::static_vector<Stage, 2> stages;
         bool motion = false;
+        bool layer = false; ///< PORT-PAD3
     };
     static constexpr size_t RememberedSlots = 4096;
     void InitRememberedSelection();
