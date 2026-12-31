@@ -224,6 +224,7 @@ struct NativeFg::Impl {
         u32 fills = 0, tints = 0; ///< draws into the layer, tints under it
         bool swapped = false, unknown = false, late = false, tint_now = false, tell = false;
         vk::ImageView world, world_swapped; ///< the world's words, over the picture before the tint; null: none
+        vk::ImageView between, between_swapped; ///< the same half-way since the last frame; null: none, `world` stands for it
     } lay;
     WorldLayer::ForGenerator world_now;
     bool refused = false;          ///< a 2D draw came over the scene and no layer was begun with it
@@ -732,7 +733,8 @@ struct NativeFg::Impl {
         OpenTimes();
         const Source from = ReadPicture(color);
         if (from.width != bare_size.width || from.height != bare_size.height) return;
-        lay = {.begun = frame, .swapped = swapped, .world = world_now.layer, .world_swapped = world_now.swapped};
+        lay = {.begun = frame, .swapped = swapped, .world = world_now.layer, .world_swapped = world_now.swapped,
+               .between = world_now.between, .between_swapped = world_now.between_swapped};
         picture = color;
         picture_uid = texture_cache.GetImage(color).image_uid;
         Slot& s = Now();
@@ -830,6 +832,10 @@ struct NativeFg::Impl {
     /// The world's words, or any picture in their place when there are none (`parts` says so).
     [[nodiscard]] vk::ImageView WorldView() const {
         return !lay.world ? *over.view : lay.swapped ? lay.world_swapped : lay.world;
+    }
+    /// The same for the generated frame.
+    [[nodiscard]] vk::ImageView WorldBetweenView() const {
+        return !lay.world || !lay.between ? WorldView() : lay.swapped ? lay.between_swapped : lay.between;
     }
     void DispatchCheck(vk::CommandBuffer cmd, vk::ImageView real, vk::ImageView with, vk::ImageView under,
                        const LayersPush& push, bool swapped, vk::ImageView world, u32 x, u32 y) const {
@@ -1060,7 +1066,7 @@ struct NativeFg::Impl {
         const u32 parts = Parts();
         Marked({6, 7});
         if (layers) Marked({5});
-        scheduler.Record([this, now, rules, view, real, real_view, with, look, layers, parts, swapped = lay.swapped, world = WorldView(), shape = curve, to,
+        scheduler.Record([this, now, rules, view, real, real_view, with, look, layers, parts, swapped = lay.swapped, world = WorldView(), half_way = WorldBetweenView(), shape = curve, to,
                           mark = time_slice](vk::CommandBuffer cmd) {
             const Slot &a = slots[now ^ 1], &c = slots[now];
             const vk::ImageView before = layers ? *a.bare.view : *a.pre.view, after = layers ? *c.bare.view : *c.pre.view;
@@ -1124,7 +1130,7 @@ struct NativeFg::Impl {
                           {Kind::Linear, *c.e.view}, {Kind::Sampled, LayerView(swapped, 0)}, {Kind::Storage, *gen.view},
                           {Kind::Buffer, {}, words}, {Kind::Linear, *sw.view}, {Kind::Linear, LayerView(swapped, 1)},
                           {Kind::Buffer, {}, words}, {Kind::Linear, LayerView(swapped, 2)}, {Kind::Storage, *a.dz.view},
-                          {Kind::Storage, *c.dz.view}, {Kind::Sampled, world}, {Kind::Storage, *a.df.view}, {Kind::Storage, *c.df.view}},
+                          {Kind::Storage, *c.dz.view}, {Kind::Sampled, half_way}, {Kind::Storage, *a.df.view}, {Kind::Storage, *c.df.view}},
                          &push, sizeof(push), u32(W + 15) / 16, u32(H + 15) / 16);
             } else {
             Dispatch(cmd, resolve,
