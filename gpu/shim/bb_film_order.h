@@ -62,6 +62,7 @@ public:
     static constexpr int Settle = 8;   ///< frames until a move is felt
     static constexpr int Tries = 5;    ///< moves, then a rest: a film of 24 a second has no better place
     static constexpr int Rest = 600;   ///< frames
+    static constexpr int Calm = 300;   ///< frames since the last move: it was a good place, count anew
     static constexpr double Step = 1.0 / 3.0;
 
     double Next(const Seen& seen) {
@@ -78,6 +79,8 @@ public:
         // Older pictures, or pictures missing without a rule (24 a second miss every fifth).
         const bool uneven = before > 0 && apart + before < 24 && (apart > before + 1 || before > apart + 1);
         if (!seen.stale && !uneven) return 0.0;
+        if (at - moved > Calm) tries = 0;
+        moved = at;
         if (++tries > Tries) {
             tries = 0;
             ready = at + Rest;
@@ -89,7 +92,7 @@ public:
     }
 
 private:
-    int at{}, last{-1000}, older{-2000}, ready{Settle}, tries{};
+    int at{}, last{-1000}, older{-2000}, ready{Settle}, tries{}, moved{};
 };
 
 /// Between the threads: the draws (Drawn, Filled), the frame's end (Next), the presenting thread's slots (TakeShift).
@@ -110,8 +113,9 @@ inline void Filled(std::uint32_t now) {
 inline Seen Next(std::uint32_t now, int period_us) {
     std::scoped_lock lock{mutex};
     const Seen seen = watch.Next(now);
-    const double part = beat.Next(seen);
-    if (part > 0.0 && period_us >= 30000 && On(Shift)) {
+    if (period_us < 30000 || !On(Shift)) {
+        beat = {};
+    } else if (const double part = beat.Next(seen); part > 0.0) {
         shift_us.fetch_add(int(part * period_us));
     }
     return seen;

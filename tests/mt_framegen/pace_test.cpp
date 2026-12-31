@@ -258,6 +258,11 @@ static void Films() {
     int moves = 0;
     for (int i = 0; i < 600; ++i) moves += bad.Next({true, i % 3 != 0, i % 9 == 0}) > 0;
     CHECK(moves == BbFilm::Beat::Tries);
+    // A place that turns bad once in a while is left each time.
+    BbFilm::Beat seldom;
+    moves = 0;
+    for (int i = 0; i < 8000; ++i) moves += seldom.Next({true, i % 800 != 700, i % 800 == 700}) > 0;
+    CHECK(moves == 10);
     for (double due = 0.05; due < 1.0; due += 0.1) {
         const int n = FilmRun(due, 1.0, true, backwards);
         CHECK(backwards == 0);
