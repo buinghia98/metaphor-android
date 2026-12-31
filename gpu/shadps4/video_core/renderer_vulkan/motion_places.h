@@ -5,7 +5,8 @@
 // by their turn, one leaving the view makes every later one its neighbour: a thing at rest then seems to move and gets
 // its neighbour's last vertices, a vector hundreds of pixels long. The matrix local to world tells them apart: the
 // same matrix last frame, whatever its turn, is a thing at rest (the camera's vector is exact for it). Else the nearest one,
-// if that is as near as something moving can have been; a thing that comes into view beside its equals has none.
+// if that is as near as something moving can have been and no other thing took it; a thing that comes into view
+// beside its equals has none.
 #pragma once
 
 #include <algorithm>
@@ -24,9 +25,15 @@ public:
     using World = std::array<uint32_t, 16>; ///< local to world, rows times a column vector
     using Key = History::GateKey;           ///< (its occurrence stays 0)
 
-    /// World units (centimetres) a thing may have gone in a frame when nothing is known of its speed; else its last
-    /// step again, within the larger of this and twice that step.
-    static constexpr float Step = 40.0f;
+    // World units are centimetres. By time, not by frame: Metaphor's hero sprints at about 1100 a second, 36 a frame at 30
+    // frames a second, 42 at 26 and over 90 in a long frame.
+    // A step is taken at once when it is no longer than the last one and Start together, or twice the last one (a long
+    // frame). A longer one is only noted, and believed when it comes again in the next frame: a sprint from standing is
+    // followed from its second frame on, at any rate of frames, and a figure beside its equal is not taken for it.
+    static constexpr float Start = 450.0f;  ///< a second (15 a frame at 30)
+    static constexpr float Rigid = 1200.0f; ///< a second: the first step of a thing whose equals keep no vertices at rest: a
+                                            ///< wrong past gives it none, and is withdrawn when the frame ends
+    static constexpr float Guess = 3600.0f; ///< a second: a longer step is not noted
 
     struct Found {
         uint64_t object = 0; ///< the same number as long as it is followed, never 0
@@ -35,57 +42,91 @@ public:
     };
     struct Stats {
         uint64_t draws{}, rest{}, moved{}, fresh{}, refused{}, equals{};
-        float farthest = 0; ///< the longest step taken for a movement
+        uint64_t confirmed{}; ///< of `moved`: a refused step that came again
+        uint64_t taken{};     ///< nearest ones left out, because another thing had them
+        uint64_t withdrawn{}; ///< a past that proved to stand where it stood
+        float farthest = 0;   ///< the longest step taken for a movement
     } stats;
 
-    Found Find(const Key& key, const World& world) {
+    /// `skinned`: its vertices are kept in every frame, at rest too.
+    Found Find(const Key& key, const World& world, bool skinned = false) {
         ++stats.draws;
         const float at[3] = {Float(world[3]), Float(world[7]), Float(world[11])};
         const uint32_t* first = previous_first.find(key);
-        const Seen* same = nullptr;
-        const Seen* near = nullptr;
-        float nearest = 0, best = 0;
-        uint32_t others = 0;
+        uint32_t same = 0, near = 0, seen = 0, others = 0; // index + 1
+        float nearest = 0, closest = 0;
+        bool guessed = false, taken = false;
         for (uint32_t i = first ? *first : 0; i; i = previous[i - 1].next) {
             const Seen& s = previous[i - 1];
             ++others;
             if (s.world == world) {
-                same = &s;
+                same = i;
                 break;
             }
-            float straight = 0, led = 0, speed = 0;
+            float straight = 0, led = 0, last = 0;
             for (int k = 0; k < 3; ++k) {
-                const float d = at[k] - s.at[k];
+                const float d = at[k] - s.at[k], by = s.speed[k] * seconds;
                 straight += d * d;
-                led += (d - s.step[k]) * (d - s.step[k]);
-                speed += s.step[k] * s.step[k];
+                led += (d - by) * (d - by);
+                last += by * by;
             }
-            // (from its place, for what stops or turns, or from where its last step leads)
-            const float distance = std::sqrt(std::min(straight, led));
-            if (near && !(distance < nearest)) continue;
-            near = &s;
-            nearest = distance;
-            best = std::max(Step, 2.0f * std::sqrt(speed));
+            straight = std::sqrt(straight);
+            led = std::sqrt(led);
+            last = std::sqrt(last);
+            // From where its speed leads, or (what stops or turns) from its place. A guessed speed must come again.
+            const float distance = s.guess ? led : std::min(straight, led);
+            const float most = s.guess                  ? std::max(0.5f * last, 0.5f * Start * seconds)
+                               : !skinned && last == 0 ? Rigid * seconds
+                                                       : std::max(Start * seconds + last, 2.0f * last);
+            const bool other = s.taker && !(current[s.taker - 1].world == world);
+            if (distance <= most || (s.guess && straight <= Start * seconds)) { // (false for what is not a number)
+                if (other) {
+                    taken = true;
+                } else if (!near || distance < nearest) {
+                    near = i;
+                    nearest = distance;
+                    guessed = s.guess;
+                }
+            } else if (!other && straight <= Guess * seconds && (!seen || straight < closest)) {
+                seen = i; // too far to be taken for it, unless it goes on so
+                closest = straight;
+            }
         }
         stats.equals += others > 1;
         Seen now{.world = world, .at = {at[0], at[1], at[2]}};
         Found found;
         if (same) {
-            found = {same->object, true, true};
-            ++stats.rest;
-        } else if (near && nearest <= best) { // (false for what is not a number)
-            found = {near->object, false, true};
-            float length = 0;
-            for (int k = 0; k < 3; ++k) {
-                now.step[k] = at[k] - near->at[k];
-                length += now.step[k] * now.step[k];
+            Seen& s = previous[same - 1];
+            found = {s.object, true, true};
+            s.stayed = true;
+            now.still = uint8_t(std::min(s.still + 1, 2));
+            if (now.still < 2 && !s.guess) { // (one picture shown twice does not stop a runner)
+                std::copy(s.speed, s.speed + 3, now.speed);
             }
-            stats.farthest = std::max(stats.farthest, std::sqrt(length));
+            ++stats.rest;
+        } else if (near) {
+            Seen& s = previous[near - 1];
+            found = {s.object, false, true};
+            s.taker = uint32_t(current.size() + 1);
+            now.from = near;
+            stats.farthest = std::max(stats.farthest, Went(now, s));
+            stats.confirmed += guessed;
             ++stats.moved;
         } else {
-            found = {++objects, false, false};
-            ++(near ? stats.refused : stats.fresh);
+            // (one with the very matrix of another new one shares its number from the start: their turn tells them apart)
+            const uint32_t* now_first = current_first.find(key);
+            for (uint32_t i = now_first ? *now_first : 0; i && !found.object; i = current[i - 1].next) {
+                if (current[i - 1].world == world) found.object = current[i - 1].object;
+            }
+            if (!found.object) found.object = ++objects;
+            if (seen) {
+                now.from = seen;
+                now.guess = true;
+                Went(now, previous[seen - 1]);
+            }
+            ++(others ? stats.refused : stats.fresh);
         }
+        stats.taken += taken && !near && !same;
         now.object = found.object;
         uint32_t& head = current_first[key];
         now.next = head;
@@ -94,20 +135,48 @@ public:
         return found;
     }
 
-    void NextFrame() {
+    /// `frame_seconds`: from the start of the frame that ends to the start of the one that begins.
+    void NextFrame(float frame_seconds = 1.0f / 30.0f) {
+        // Only now is it known who stood still: what was taken for the past of another thing and is where it was, is not
+        // it. (Poles that come into view one after the other would else hand a number on.)
+        for (Seen& s : current) {
+            if (s.from && previous[s.from - 1].stayed) {
+                if (!s.guess) {
+                    s.object = ++objects;
+                    ++stats.withdrawn;
+                }
+                s.guess = false;
+                std::fill(s.speed, s.speed + 3, 0.0f);
+            }
+        }
         previous.swap(current);
         previous_first.swap(current_first);
         current.clear();
         current_first.clear();
+        seconds = std::clamp(frame_seconds, 1.0f / 120.0f, 0.1f);
     }
 
 private:
     struct Seen {
         World world{};
-        float at[3]{}, step[3]{};
+        float at[3]{}, speed[3]{}; ///< a second
         uint64_t object = 0;
-        uint32_t next = 0; ///< of the same key: index + 1
+        uint32_t next = 0;   ///< of the same key: index + 1
+        uint32_t from = 0;   ///< its past in `previous`: index + 1
+        uint32_t taker = 0;  ///< the last one in `current` whose past it is: index + 1
+        uint8_t still = 0;   ///< frames without a change, up to 2
+        bool stayed = false; ///< it is in `current` with the same matrix
+        bool guess = false;  ///< `speed` is from a thing too far away to be sure
     };
+    float Went(Seen& now, const Seen& past) const {
+        float length = 0;
+        for (int k = 0; k < 3; ++k) {
+            const float d = now.at[k] - past.at[k];
+            now.speed[k] = d / seconds;
+            length += d * d;
+        }
+        return std::sqrt(length);
+    }
     static float Float(uint32_t bits) {
         float f;
         std::memcpy(&f, &bits, sizeof(f));
@@ -124,6 +193,7 @@ private:
     std::vector<Seen> previous, current;
     FlatMap<Key, uint32_t, Hash> previous_first, current_first;
     uint64_t objects = 0;
+    float seconds = 1.0f / 30.0f; ///< from the last frame to this one
 };
 
 } // namespace Vulkan::Motion

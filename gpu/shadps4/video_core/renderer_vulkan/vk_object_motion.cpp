@@ -148,7 +148,9 @@ void ObjectMotion::OnFrameStart() {
     }
     history.NextFrame();
     ReportPlaces();
-    places.NextFrame();
+    const auto now = std::chrono::steady_clock::now();
+    places.NextFrame(std::chrono::duration<float>(now - frame_began).count());
+    frame_began = now;
     static const bool wanted = [] {
         const char* env = std::getenv("BB_OBJECT_MOTION_PLACE");
         return !env || env[0] != '0';
@@ -207,7 +209,7 @@ bool ObjectMotion::TitleMoves(const Motion::History::GateKey& key, const Motion:
     const bool by_turn =
         !skinned && (!by_place || report) && history.Moving(key, XXH3_64bits(world->data(), sizeof(*world)), anchor);
     const u64 from = report ? BbCpu::Cycles() : 0;
-    const auto found = places.Find(key, *world);
+    const auto found = places.Find(key, *world, skinned);
     if (report) turns.cycles += BbCpu::Cycles() - from;
     turns.rest += found.rest && by_turn;
     if (!by_place) {
@@ -229,9 +231,11 @@ void ObjectMotion::ReportPlaces() {
     if (s.draws) {
         const double n = double(turns.frames);
         std::printf("Object places (%s), a frame: %.1f draws, %.1f with equals, %.1f at rest, %.2f of them moving by their turn, "
-                    "%.1f moving (at most %.1f units), %.2f new, %.2f too far from any equal, %.1f skinned, %.1f unread; %.1f us\n",
+                    "%.1f moving (at most %.1f units), %.2f new, %.2f too far from any equal, %.1f skinned, %.1f unread; %.2f confirmed, %.2f taken, "
+                    "%.2f withdrawn; %.1f us\n",
                     by_place ? "used" : "not used", s.draws / n, s.equals / n, s.rest / n, turns.rest / n, s.moved / n,
                     s.farthest, s.fresh / n, s.refused / n, turns.skinned / n, turns.unread / n,
+                    s.confirmed / n, s.taken / n, s.withdrawn / n,
                     double(turns.cycles) * 1000.0 / double(BbCpu::MicrosToCycles(1000)) / n);
     }
     places.stats = {};

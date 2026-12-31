@@ -8,6 +8,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/motion_places.h"
 
@@ -117,6 +118,7 @@ private:
         u64 rest{}, skinned{}, unread{}, frames{}, cycles{};
     } turns; ///< since the last report; rest: things at rest that their turn would have given a vector
     bool report = false;
+    std::chrono::steady_clock::time_point frame_began{};
     void ReportPlaces();
     std::array<u64, FrameSlots> params_ticks{};
     vk::Buffer params_buffer{};
